@@ -1,0 +1,7 @@
+*.o
+*.cmd
+minibinder.ko
+minibinder.mod
+minibinder.mod.c
+modules.order
+Module.symvers
