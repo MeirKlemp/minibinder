@@ -15,6 +15,10 @@ struct minib_handle {
     uint32_t caps;
 };
 
+inline int minib_get_fd(struct minib_handle *h) {
+    return  h->fd;
+}
+
 MINIB_API int minib_open_at(struct minib_handle *h, const char *dev);
 
 inline int minib_open(struct minib_handle *handle) {
