@@ -1,0 +1,7 @@
+# Every .c here builds to an extension-less binary of the same name, so
+# ignore everything and re-include the sources. New tests need no edit.
+*
+!.gitignore
+!Makefile
+!*.c
+!*.h

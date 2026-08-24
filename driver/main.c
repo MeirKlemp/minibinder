@@ -9,7 +9,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 
-#include <minibinder.h>
+#include <uapi/minibinder.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Meir Klemfner");

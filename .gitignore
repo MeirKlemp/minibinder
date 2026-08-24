@@ -1,7 +1,11 @@
-*.o
-*.cmd
-minibinder.ko
-minibinder.mod
-minibinder.mod.c
-modules.order
-Module.symvers
+# Build artifacts are ignored by the .gitignore of the directory that
+# generates them (driver/, libminibinder/, tests/). Only project-wide
+# noise belongs here.
+
+# editor / tooling
+*.swp
+*~
+.vscode/
+compile_commands.json
+tags
+cscope.*

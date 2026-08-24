@@ -1,0 +1,9 @@
+# Out-of-tree kbuild for the minibinder module.
+# Driven from the top-level Makefile: make -C $(KDIR) M=$(src) modules
+
+obj-m += minibinder.o
+
+minibinder-y := main.o
+
+# uapi headers live in the project-wide include/ dir
+ccflags-y += -I$(src)/../include

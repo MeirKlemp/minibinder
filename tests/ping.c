@@ -14,7 +14,7 @@ int main(int argc, const char **argv) {
 
     char *end;
     errno = 0;
-    unsigned long arg = strtoul(argv[1], &end, 10);
+    unsigned long arg = strtoul(argv[1], &end, 10), out;
     if (end == argv[1] || *end != '\0') {
         fputs("argument not a number\n", stderr);
         return 1;
@@ -24,24 +24,12 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    struct minib_ping p = {
-        .in = (__u32)arg,
-    };
-
-    int fd = open("/dev/minibinder", O_RDWR);
-    if (fd < 0) {
-        perror("open");
+    if (minib_ping(arg, &out)) {
+        perror("minib_ping");
         return 1;
     }
 
-    if (ioctl(fd, MINIB_PING, &p) < 0) {
-        perror("ioctl");
-        close (fd);
-        return 1;
-    }
+    printf("%lu\n", out);
 
-    printf("%d\n", p.out);
-
-    close(fd);
     return 0;
 }

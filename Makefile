@@ -1,31 +1,42 @@
-MKFILE_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+# minibinder top-level build
+#
+#   make            build driver, library and tests
+#   make driver     out-of-tree kernel module (driver/)
+#   make lib        libminibinder (libminibinder/)
+#   make tests      userspace test programs (tests/)
+#
+# Override the kernel tree with KDIR=/path/to/linux.
 
-ifneq ($(KERNELRELEASE),)
-# kbuild pass
-obj-m += minibinder.o
-minibinder-objs := main.o
-ccflags-y += -I$(src)/include
+TOP_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
-else
-# normal make pass
+KDIR    ?= $(TOP_DIR)/../../linux
 
-KDIR ?= $(MKFILE_DIR)../../linux
+DRIVER_DIR := $(TOP_DIR)/driver
+LIB_DIR    := $(TOP_DIR)/libminibinder
+TESTS_DIR  := $(TOP_DIR)/tests
 
-.PHONY: all modules clean modules_install
+# Shared with the userspace sub-makes.
+export TOP_DIR
+export LIB_DIR
+export UAPI_DIR := $(TOP_DIR)/include
 
-all: modules $(PING)
+.PHONY: all driver modules lib tests clean modules_install
 
-modules:
-	$(MAKE) -C $(KDIR) M=$(MKFILE_DIR) modules
+all: driver lib tests
 
-$(PING): $(MKFILE_DIR)test/ping.c
-	$(CC) -static -I$(MKFILE_DIR)include $< -o $@
+driver modules:
+	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) modules
 
-test/ping: $(PING) ;
+lib:
+	$(MAKE) -C $(LIB_DIR)
 
-clean:
-	$(MAKE) -C $(KDIR) M=$(MKFILE_DIR) clean
+tests: lib
+	$(MAKE) -C $(TESTS_DIR)
 
 modules_install:
-	$(MAKE) -C $(KDIR) M=$(MKFILE_DIR) modules_install
-endif
+	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) modules_install
+
+clean:
+	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) clean
+	$(MAKE) -C $(LIB_DIR) clean
+	$(MAKE) -C $(TESTS_DIR) clean
