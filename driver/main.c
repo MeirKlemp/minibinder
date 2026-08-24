@@ -41,6 +41,14 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) 
     void __user *ubuf = (void __user *)arg;
 
     switch (cmd) {
+    case MINIB_GET_VERSION: {
+        struct minib_version v;
+        memset(&v, 0, sizeof(v));
+        v.abi_version = MINIB_ABI_VERSION;
+        if (copy_to_user(ubuf, &v, sizeof(v)))
+            return -EFAULT;
+        return 0;
+    }
     case MINIB_PING: {
         struct minib_ping p;
         if (copy_from_user(&p, ubuf, sizeof(p)))

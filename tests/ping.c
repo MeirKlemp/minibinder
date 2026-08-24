@@ -14,7 +14,7 @@ int main(int argc, const char **argv) {
 
     char *end;
     errno = 0;
-    unsigned long arg = strtoul(argv[1], &end, 10), out;
+    unsigned long arg = strtoul(argv[1], &end, 10);
     if (end == argv[1] || *end != '\0') {
         fputs("argument not a number\n", stderr);
         return 1;
@@ -24,12 +24,22 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    if (minib_ping(arg, &out)) {
-        perror("minib_ping");
+    struct minib_handle h;
+    int err;
+    if ((err = minib_open(&h))) {
+        fprintf(stderr, "minib_open: %s\n", minib_strerror(err));
         return 1;
     }
 
-    printf("%lu\n", out);
+    uint32_t out;
+    if ((err = minib_ping(&h, arg, &out))) {
+        fprintf(stderr, "minib_ping: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    printf("%u\n", out);
+
+    minib_close(&h);
 
     return 0;
 }
