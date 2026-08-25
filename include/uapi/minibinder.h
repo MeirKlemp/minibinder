@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 #ifndef MINIBINDER_UAPI_H_
 #define MINIBINDER_UAPI_H_
 

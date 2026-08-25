@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 #define pr_fmt(fmt) "minibinder: " fmt
 
 #include <linux/module.h>
@@ -42,7 +43,7 @@ static int minib_open(struct inode *inode, struct file *filp) {
     struct minib_proc *proc = kzalloc(sizeof(*proc), GFP_KERNEL);
     if (!proc) return -ENOMEM;
 
-    proc->pid = task_tgid(current);
+    proc->pid = get_pid(task_tgid(current));
     mutex_init(&proc->mutex);
 
     filp->private_data = proc;
@@ -60,16 +61,17 @@ static int minib_release(struct inode *inode, struct file *filp) {
         }
     }
 
+    put_pid(proc->pid);
     kfree(proc);
     return 0;
 }
 
 static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
-    if (_IOC_TYPE(cmd) != MINIB_MAGIC)
-        return -ENOTTY;
-
     struct minib_proc *proc = filp->private_data;
     void __user *ubuf = (void __user *)arg;
+
+    if (_IOC_TYPE(cmd) != MINIB_MAGIC)
+        return -ENOTTY;
 
     switch (cmd) {
     case MINIB_GET_VERSION: {
@@ -92,11 +94,11 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) 
     case MINIB_SET_CTX_MANAGER: {
         struct minib_set_ctx_manager ctx;
         if (!capable(CAP_SYS_ADMIN))
-            return -EBUSY;
+            return -EPERM;
         if (copy_from_user(&ctx, ubuf, sizeof(ctx)))
             return -EFAULT;
         if (!ctx.object.ptr)
-            return -EFAULT;
+            return -EINVAL;
         scoped_guard(mutex, &minib_ctx_manager.mutex) {
             if (minib_ctx_manager.proc)
                 return -EBUSY;

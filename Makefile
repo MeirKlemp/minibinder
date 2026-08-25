@@ -17,10 +17,8 @@ LIB_DIR    := $(TOP_DIR)/libminibinder
 TESTS_DIR  := $(TOP_DIR)/tests
 SAMPLES_DIR  := $(TOP_DIR)/samples
 
-# Shared with the userspace sub-makes.
-export TOP_DIR
-export LIB_DIR
-export UAPI_DIR := $(TOP_DIR)/include
+# Directory layout for the userspace builds lives in common.mk, which the
+# sub-makes include directly; nothing needs exporting here.
 
 .PHONY: all driver modules lib tests samples clean modules_install
 

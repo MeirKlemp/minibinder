@@ -3,3 +3,4 @@
 libminibinder.a
 libminibinder.so
 libminibinder.so.*
+*.d
