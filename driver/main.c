@@ -4,6 +4,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/fs.h>
 #include <linux/ioctl.h>
 #include <linux/sched.h>
@@ -15,15 +16,29 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Meir Klemfner");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
-struct binder_proc {
+struct minib_proc {
     pid_t pid;
+    struct mutex mutex;
+};
+
+struct minib_ctx_manager {
+    void __user *object_ptr;
+    struct minib_proc *proc;
+    struct mutex mutex;
+};
+
+static struct minib_ctx_manager minib_ctx_manager = {
+    .object_ptr = NULL,
+    .proc = NULL,
+    .mutex = __MUTEX_INITIALIZER(minib_ctx_manager.mutex),
 };
 
 static int minib_open(struct inode *inode, struct file *filp) {
-    struct binder_proc *proc = kzalloc(sizeof(*proc), GFP_KERNEL);
+    struct minib_proc *proc = kzalloc(sizeof(*proc), GFP_KERNEL);
     if (!proc) return -ENOMEM;
 
     proc->pid = current->group_leader->pid;
+    mutex_init(&proc->mutex);
 
     filp->private_data = proc;
     pr_info("open by pid %d\n", proc->pid);
@@ -31,18 +46,26 @@ static int minib_open(struct inode *inode, struct file *filp) {
 }
 
 static int minib_release(struct inode *inode, struct file *filp) {
-    struct binder_proc *proc = filp->private_data;
+    struct minib_proc *proc = filp->private_data;
+
+    scoped_guard(mutex, &minib_ctx_manager.mutex) {
+        if (proc == minib_ctx_manager.proc) {
+            minib_ctx_manager.object_ptr = NULL;
+            minib_ctx_manager.proc = NULL;
+        }
+    }
+
     kfree(proc);
     return 0;
 }
 
 static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
-    struct binder_proc *proc = filp->private_data;
+    struct minib_proc *proc = filp->private_data;
     void __user *ubuf = (void __user *)arg;
 
     switch (cmd) {
     case MINIB_GET_VERSION: {
-        struct minib_version v;
+        struct minib_get_version v;
         memset(&v, 0, sizeof(v));
         v.abi_version = MINIB_ABI_VERSION;
         if (copy_to_user(ubuf, &v, sizeof(v)))
@@ -56,6 +79,16 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) 
         p.out = p.in + 1;
         if (copy_to_user(ubuf, &p, sizeof(p)))
             return -EFAULT;
+        return 0;
+    }
+    case MINIB_SET_CTX_MANAGER: {
+        struct minib_set_ctx_manager ctx;
+        if (copy_from_user(&ctx, ubuf, sizeof(ctx)))
+            return -EFAULT;
+        scoped_guard(mutex, &minib_ctx_manager.mutex) {
+            minib_ctx_manager.object_ptr = (void __user *)ctx.object.ptr;
+            minib_ctx_manager.proc = proc;
+        }
         return 0;
     }
     default:

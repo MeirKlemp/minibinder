@@ -9,7 +9,7 @@
 
 int minib_open_at(struct minib_handle *h, const char *dev) {
     int fd;
-    struct minib_version v;
+    struct minib_get_version v;
 
     fd = open(dev, O_RDWR);
     if (fd < 0) {
@@ -50,6 +50,21 @@ int minib_ping(struct minib_handle *h, uint32_t in, uint32_t *out) {
     }
 
     *out = (uint32_t)p.out;
+
+    return 0;
+}
+
+int minib_set_ctx_manager(struct minib_handle *h, struct minib_object *object) {
+    struct minib_set_ctx_manager ctx = {
+        .object = {
+            .ptr = (__aligned_u64)object,
+        }
+    };
+
+
+    if (ioctl(h->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
+        return -errno;
+    }
 
     return 0;
 }

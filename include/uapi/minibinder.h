@@ -14,7 +14,7 @@
 #define MINIB_ABI_VERSION       MINIB_VERSION(MINIB_ABI_VERSION_MAJOR, \
                                               MINIB_ABI_VERSION_MINOR)
 
-struct minib_version {
+struct minib_get_version {
     __u32 abi_version;
     __u32 caps;
     __u32 drv_version;
@@ -26,8 +26,26 @@ struct minib_ping {
     __u32 out;
 };
 
+struct minib_object_ref {
+    union {
+        __aligned_u64 ptr;
+        struct {
+            __u32 handle;
+            __u32 __pad;
+        };
+    };
+};
+
+struct minib_set_ctx_manager {
+    struct minib_object_ref object;
+};
+
+#define MINIB_WRITE_READ_BUF_MAXSIZE 256
+
 #define MINIB_MAGIC 'b'
 
-#define MINIB_GET_VERSION  _IOR(MINIB_MAGIC, 0, struct minib_version)
-#define MINIB_PING         _IOWR(MINIB_MAGIC, 1, struct minib_ping)
+#define MINIB_GET_VERSION     _IOR(MINIB_MAGIC, 0, struct minib_get_version)
+#define MINIB_PING            _IOWR(MINIB_MAGIC, 1, struct minib_ping)
+#define MINIB_SET_CTX_MANAGER _IOWR(MINIB_MAGIC, 2, struct minib_set_ctx_manager)
+
 #endif
