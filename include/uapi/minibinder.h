@@ -40,8 +40,6 @@ struct minib_set_ctx_manager {
     struct minib_object_ref object;
 };
 
-#define MINIB_WRITE_READ_BUF_MAXSIZE 256
-
 #define MINIB_MAGIC 'b'
 
 #define MINIB_GET_VERSION     _IOR(MINIB_MAGIC, 0, struct minib_get_version)

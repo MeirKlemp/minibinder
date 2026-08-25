@@ -3,7 +3,7 @@
 # Each .c here is a standalone program linked against libminibinder.
 
 SAMPLES_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
-TOP_DIR   ?= $(TESTS_DIR)/..
+TOP_DIR   ?= $(SAMPLES_DIR)/..
 LIB_DIR   ?= $(TOP_DIR)/libminibinder
 
 CC       ?= gcc
@@ -26,4 +26,4 @@ $(LIB_DIR)/libminibinder.a:
 	$(MAKE) -C $(LIB_DIR)
 
 clean:
-	$(RM) $(TESTS)
+	$(RM) $(SAMPLES)

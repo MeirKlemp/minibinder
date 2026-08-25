@@ -11,6 +11,8 @@ int minib_open_at(struct minib_handle *h, const char *dev) {
     int fd;
     struct minib_get_version v;
 
+    h->fd = -1;
+
     fd = open(dev, O_RDWR);
     if (fd < 0) {
         return -errno;
@@ -23,7 +25,7 @@ int minib_open_at(struct minib_handle *h, const char *dev) {
 
     if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version)) {
         close(fd);
-        return MINIB_ERR_ABI_MISMATCH;
+        return -MINIB_ERR_ABI_MISMATCH;
     }
 
     h->fd = fd;
@@ -57,7 +59,7 @@ int minib_ping(struct minib_handle *h, uint32_t in, uint32_t *out) {
 int minib_set_ctx_manager(struct minib_handle *h, struct minib_object *object) {
     struct minib_set_ctx_manager ctx = {
         .object = {
-            .ptr = (__aligned_u64)object,
+            .ptr = (__aligned_u64)(uintptr_t)object,
         }
     };
 

@@ -31,6 +31,10 @@ static inline int minib_get_fd(struct minib_handle *h) {
     return  h->fd;
 }
 
+static inline bool minib_alive(struct minib_handle *h) {
+    return  h->fd >= 0;
+}
+
 MINIB_API int minib_open_at(struct minib_handle *h, const char *dev);
 
 static inline int minib_open(struct minib_handle *handle) {

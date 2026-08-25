@@ -9,15 +9,20 @@
 #include <linux/ioctl.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/cleanup.h>
+#include <linux/capability.h>
+#include <linux/pid.h>
 
 #include <uapi/minibinder.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Meir Klemfner");
+MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
 struct minib_proc {
-    pid_t pid;
+    struct pid *pid;
     struct mutex mutex;
 };
 
@@ -37,11 +42,11 @@ static int minib_open(struct inode *inode, struct file *filp) {
     struct minib_proc *proc = kzalloc(sizeof(*proc), GFP_KERNEL);
     if (!proc) return -ENOMEM;
 
-    proc->pid = current->group_leader->pid;
+    proc->pid = task_tgid(current);
     mutex_init(&proc->mutex);
 
     filp->private_data = proc;
-    pr_info("open by pid %d\n", proc->pid);
+    pr_info("open by pid %d\n", pid_nr(proc->pid));
     return 0;
 }
 
@@ -60,6 +65,9 @@ static int minib_release(struct inode *inode, struct file *filp) {
 }
 
 static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
+    if (_IOC_TYPE(cmd) != MINIB_MAGIC)
+        return -ENOTTY;
+
     struct minib_proc *proc = filp->private_data;
     void __user *ubuf = (void __user *)arg;
 
@@ -83,16 +91,22 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) 
     }
     case MINIB_SET_CTX_MANAGER: {
         struct minib_set_ctx_manager ctx;
+        if (!capable(CAP_SYS_ADMIN))
+            return -EBUSY;
         if (copy_from_user(&ctx, ubuf, sizeof(ctx)))
             return -EFAULT;
+        if (!ctx.object.ptr)
+            return -EFAULT;
         scoped_guard(mutex, &minib_ctx_manager.mutex) {
-            minib_ctx_manager.object_ptr = (void __user *)ctx.object.ptr;
+            if (minib_ctx_manager.proc)
+                return -EBUSY;
+            minib_ctx_manager.object_ptr = u64_to_user_ptr(ctx.object.ptr);
             minib_ctx_manager.proc = proc;
         }
         return 0;
     }
     default:
-         return -EINVAL;
+         return -ENOTTY;
     }
 }
 
@@ -114,15 +128,11 @@ static struct miscdevice minib_misc = {
 
 static int __init minib_init(void)
 {
-    pr_info("Hello, world!\n");
-
     return misc_register(&minib_misc);
 }
 
 static void __exit minib_exit(void)
 {
-    pr_info("Goodbye, world!\n");
-
     misc_deregister(&minib_misc);
 }
 
