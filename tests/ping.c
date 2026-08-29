@@ -24,22 +24,22 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    struct minib_handle h;
+    struct minib_driver d;
     int err;
-    if ((err = minib_open(&h))) {
+    if ((err = minib_open(&d))) {
         fprintf(stderr, "minib_open: %s\n", minib_strerror(err));
         return 1;
     }
 
     uint32_t out;
-    if ((err = minib_ping(&h, arg, &out))) {
+    if ((err = minib_ping(&d, arg, &out))) {
         fprintf(stderr, "minib_ping: %s\n", minib_strerror(err));
         return 1;
     }
 
     printf("%u\n", out);
 
-    minib_close(&h);
+    minib_close(&d);
 
     return 0;
 }

@@ -11,7 +11,7 @@ extern "C" {
 
 #define MINIB_API __attribute__((visibility("default")))
 
-struct minib_handle {
+struct minib_driver {
     int      fd;
     uint32_t abi_version;
     uint32_t caps;
@@ -27,25 +27,25 @@ struct minib_object {
                         struct minib_data *reply, uint32_t flags);
 };
 
-static inline int minib_get_fd(struct minib_handle *h) {
-    return  h->fd;
+static inline int minib_get_fd(struct minib_driver *d) {
+    return  d->fd;
 }
 
-static inline bool minib_alive(struct minib_handle *h) {
-    return  h->fd >= 0;
+static inline bool minib_alive(struct minib_driver *d) {
+    return  d->fd >= 0;
 }
 
-MINIB_API int minib_open_at(struct minib_handle *h, const char *dev);
+MINIB_API int minib_open_at(struct minib_driver *d, const char *dev);
 
-static inline int minib_open(struct minib_handle *handle) {
-    return minib_open_at(handle, "/dev/minibinder");
+static inline int minib_open(struct minib_driver *d) {
+    return minib_open_at(d, "/dev/minibinder");
 }
 
-MINIB_API void minib_close(struct minib_handle *h);
+MINIB_API void minib_close(struct minib_driver *d);
 
-MINIB_API int minib_ping(struct minib_handle *h, uint32_t in, uint32_t *out);
+MINIB_API int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out);
 
-MINIB_API int minib_set_ctx_manager(struct minib_handle *h,
+MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
                                     struct minib_object *obj);
 
 #define MINIB_ERR_BASE 6000

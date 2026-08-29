@@ -20,21 +20,21 @@ int main(int argc, const char **argv) {
     (void)argc;
     (void)argv;
 
-    struct minib_handle h;
+    struct minib_driver d;
     struct minib_object o = { .on_transact = &on_transact };
     int err;
 
-    if ((err = minib_open(&h))) {
+    if ((err = minib_open(&d))) {
         fprintf(stderr, "minib_open: %s\n", minib_strerror(err));
         return 1;
     }
 
-    if ((err = minib_set_ctx_manager(&h, &o))) {
+    if ((err = minib_set_ctx_manager(&d, &o))) {
         fprintf(stderr, "minib_set_ctx_manager: %s\n", minib_strerror(err));
         return 1;
     }
 
-    minib_close(&h);
+    minib_close(&d);
 
     return 0;
 }

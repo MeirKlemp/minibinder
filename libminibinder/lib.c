@@ -7,11 +7,11 @@
 #include <string.h>
 #include <unistd.h>
 
-int minib_open_at(struct minib_handle *h, const char *dev) {
+int minib_open_at(struct minib_driver *d, const char *dev) {
     int fd;
     struct minib_get_version v;
 
-    h->fd = -1;
+    d->fd = -1;
 
     fd = open(dev, O_RDWR);
     if (fd < 0) {
@@ -28,26 +28,26 @@ int minib_open_at(struct minib_handle *h, const char *dev) {
         return -MINIB_ERR_ABI_MISMATCH;
     }
 
-    h->fd = fd;
-    h->abi_version = v.abi_version;
-    h->caps = v.caps;
+    d->fd = fd;
+    d->abi_version = v.abi_version;
+    d->caps = v.caps;
 
     return 0;
 }
 
-void minib_close(struct minib_handle *h) {
-    if (h->fd >= 0) {
-        close(h->fd);
-        h->fd = -1;
+void minib_close(struct minib_driver *d) {
+    if (d->fd >= 0) {
+        close(d->fd);
+        d->fd = -1;
     }
 }
 
-int minib_ping(struct minib_handle *h, uint32_t in, uint32_t *out) {
+int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out) {
     struct minib_ping p = {
         .in = (__u32)in,
     };
 
-    if (ioctl(h->fd, MINIB_PING, &p) < 0) {
+    if (ioctl(d->fd, MINIB_PING, &p) < 0) {
         return -errno;
     }
 
@@ -56,7 +56,7 @@ int minib_ping(struct minib_handle *h, uint32_t in, uint32_t *out) {
     return 0;
 }
 
-int minib_set_ctx_manager(struct minib_handle *h, struct minib_object *object) {
+int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *object) {
     struct minib_set_ctx_manager ctx = {
         .object = {
             .ptr = (__aligned_u64)(uintptr_t)object,
@@ -64,7 +64,7 @@ int minib_set_ctx_manager(struct minib_handle *h, struct minib_object *object) {
     };
 
 
-    if (ioctl(h->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
+    if (ioctl(d->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
         return -errno;
     }
 
