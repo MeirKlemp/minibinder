@@ -9,3 +9,6 @@
 compile_commands.json
 tags
 cscope.*
+
+# clangd background index
+.cache/

@@ -5,6 +5,7 @@
 #   make lib        libminibinder (libminibinder/)
 #   make tests      userspace test programs (tests/)
 #   make samples    userspace samples programs (samples/)
+#   make cc         regenerate compile_commands.json for clangd/editors
 #
 # Override the kernel tree with KDIR=/path/to/linux.
 
@@ -20,7 +21,7 @@ SAMPLES_DIR  := $(TOP_DIR)/samples
 # Directory layout for the userspace builds lives in common.mk, which the
 # sub-makes include directly; nothing needs exporting here.
 
-.PHONY: all driver modules lib tests samples clean modules_install
+.PHONY: all driver modules lib tests samples clean modules_install cc
 
 all: driver lib tests samples
 
@@ -35,6 +36,12 @@ tests: lib
 
 samples: lib
 	$(MAKE) -C $(SAMPLES_DIR)
+
+# clangd reads compile_commands.json from the top of the tree. The driver
+# half is recovered from Kbuild's .cmd files, so the module must have been
+# built at least once before this will work.
+cc: driver
+	$(TOP_DIR)/scripts/gen-compile-commands.py $(KDIR)
 
 modules_install:
 	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) modules_install

@@ -1,0 +1,29 @@
+# Style for the minibinder userspace code: libminibinder/, samples/, tests/
+# and include/.
+#
+# driver/ has its own kernel-style .clang-format, which overrides this one
+# for everything beneath it -- clang-format uses the nearest file walking up
+# from the source being formatted.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 84
+PointerAlignment: Right
+BreakBeforeBraces: Attach
+Cpp11BracedListStyle: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: true
+AlignConsecutiveMacros: true
+AlignConsecutiveShortCaseStatements:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+AlwaysBreakAfterReturnType: None
+IndentCaseLabels: false
+SortIncludes: Never
+SpaceAfterCStyleCast: false
