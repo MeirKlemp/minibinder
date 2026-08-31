@@ -15,6 +15,7 @@
 #include <linux/capability.h>
 #include <linux/pid.h>
 #include <linux/rbtree.h>
+#include <linux/kref.h>
 
 #include <uapi/minibinder.h>
 
@@ -25,7 +26,7 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
 struct minib_proc {
 	struct pid *pid;
-	struct mutex mutex;
+	struct mutex threads_mutex;
 	struct rb_root rb_threads;
 };
 
@@ -33,7 +34,7 @@ struct minib_thread {
 	struct minib_proc *proc;
 	struct rb_node rb;
 	struct pid *tid;
-	// TODO add kref
+	struct kref refcount;
 };
 
 struct minib_ctx_manager {
@@ -54,13 +55,42 @@ static void minib_free_thread(struct minib_thread *thread)
 	kfree(thread);
 }
 
+static void minib_release_thread(struct kref *ref)
+{
+	struct minib_thread *thread =
+		container_of(ref, struct minib_thread, refcount);
+	minib_free_thread(thread);
+}
+
+static void minib_release_thread_mutex(struct kref *ref)
+{
+	struct minib_thread *thread =
+		container_of(ref, struct minib_thread, refcount);
+	struct minib_proc *proc = thread->proc;
+	minib_free_thread(thread);
+	mutex_unlock(&proc->threads_mutex);
+}
+
+static void minib_put_thread(struct minib_thread *thread)
+{
+	if (thread)
+		kref_put(&thread->refcount, minib_release_thread);
+}
+
+static void minib_put_thread_mutex(struct minib_thread *thread)
+{
+	if (thread)
+		kref_put_mutex(&thread->refcount, minib_release_thread_mutex,
+			       &thread->proc->threads_mutex);
+}
+
 static void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root *tree = &proc->rb_threads;
 	struct minib_thread *thread, *tmp;
 
 	rbtree_postorder_for_each_entry_safe(thread, tmp, tree, rb) {
-		minib_free_thread(thread);
+		minib_put_thread(thread);
 	}
 
 	*tree = RB_ROOT;
@@ -86,7 +116,7 @@ static void minib_insert_thread(struct rb_root *tree,
 		} else {
 			// Stale minib_thread, take its spot and free it.
 			rb_replace_node(&entry->rb, &thread->rb, tree);
-			minib_free_thread(entry);
+			minib_put_thread(entry);
 			return;
 		}
 	}
@@ -122,7 +152,7 @@ static struct minib_thread *minib_find_thread(struct rb_root *tree,
 static int minib_current_thread(struct minib_proc *proc,
 				struct minib_thread **thread)
 {
-	guard(mutex)(&proc->mutex);
+	guard(mutex)(&proc->threads_mutex);
 	int result = 0;
 	struct pid *tid = get_pid(task_pid(current));
 	*thread = minib_find_thread(&proc->rb_threads, tid);
@@ -133,15 +163,18 @@ static int minib_current_thread(struct minib_proc *proc,
 			kzalloc(sizeof(struct minib_thread), GFP_KERNEL);
 		if (!t) {
 			result = -ENOMEM;
-			goto fast_return;
+			goto out_put_pid;
 		}
 		t->proc = proc;
 		t->tid = get_pid(tid);
+		kref_init(&t->refcount);
 		minib_insert_thread(&proc->rb_threads, t);
 		*thread = t;
 	}
 
-fast_return:
+	kref_get(&(*thread)->refcount);
+
+out_put_pid:
 	put_pid(tid);
 	return result;
 }
@@ -235,7 +268,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 
 	proc->pid = get_pid(task_tgid(current));
 	proc->rb_threads = RB_ROOT;
-	mutex_init(&proc->mutex);
+	mutex_init(&proc->threads_mutex);
 
 	filp->private_data = proc;
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
@@ -263,28 +296,39 @@ static int minib_release(struct inode *inode, struct file *filp)
 static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct minib_proc *proc = filp->private_data;
-	struct minib_thread *thread;
+	struct minib_thread *thread = NULL;
 	void __user *ubuf = (void __user *)arg;
-	int err;
+	int result;
 
-	if (_IOC_TYPE(cmd) != MINIB_IOCTL_MAGIC)
-		return -ENOTTY;
+	if (_IOC_TYPE(cmd) != MINIB_IOCTL_MAGIC) {
+		result = -ENOTTY;
+		goto out;
+	}
 
-	if ((err = minib_current_thread(proc, &thread)))
-		return err;
+	result = minib_current_thread(proc, &thread);
+	if (result)
+		goto out;
 
 	switch (cmd) {
 	case MINIB_GET_VERSION:
-		return minib_get_version(ubuf);
+		result = minib_get_version(ubuf);
+		break;
 	case MINIB_PING:
-		return minib_ping(ubuf);
+		result = minib_ping(ubuf);
+		break;
 	case MINIB_SET_CTX_MANAGER:
-		return minib_set_ctx_manager(proc, ubuf);
+		result = minib_set_ctx_manager(proc, ubuf);
+		break;
 	case MINIB_WRITE_READ:
-		return minib_write_read(proc, ubuf);
+		result = minib_write_read(proc, ubuf);
+		break;
 	default:
-		return -ENOTTY;
+		result = -ENOTTY;
 	}
+
+	minib_put_thread_mutex(thread);
+out:
+	return result;
 }
 
 static const struct file_operations minib_fops = {
