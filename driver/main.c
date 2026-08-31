@@ -91,12 +91,12 @@ static int minib_write_read(struct minib_proc *proc, void __user *ubuf)
 	wsize = wr.write_size;
 	rsize = wr.read_size;
 	if (wr.write_size > MINIB_MAX_WRITE_READ_SIZE)
-		wsize = MINIB_MAX_WRITE_READ_SIZE;
+		return -EINVAL;
 	if (wr.read_size > MINIB_MAX_WRITE_READ_SIZE)
-		rsize = MINIB_MAX_WRITE_READ_SIZE;
+		return -EINVAL;
 
 	if (wsize > 0) {
-		while (wr.write_consumed < wsize - sizeof(cmd)) {
+		while (wr.write_consumed + sizeof(cmd) <= wsize) {
 			wbuf = u64_to_user_ptr(wr.write_buffer) +
 			       wr.write_consumed;
 			if (copy_from_user(&cmd, wbuf, sizeof(cmd)))
