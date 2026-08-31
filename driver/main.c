@@ -14,6 +14,7 @@
 #include <linux/cleanup.h>
 #include <linux/capability.h>
 #include <linux/pid.h>
+#include <linux/rbtree.h>
 
 #include <uapi/minibinder.h>
 
@@ -25,6 +26,14 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 struct minib_proc {
 	struct pid *pid;
 	struct mutex mutex;
+	struct rb_root rb_threads;
+};
+
+struct minib_thread {
+	struct minib_proc *proc;
+	struct rb_node rb;
+	struct pid *tid;
+	// TODO add kref
 };
 
 struct minib_ctx_manager {
@@ -38,6 +47,104 @@ static struct minib_ctx_manager minib_ctx_manager = {
 	.proc = NULL,
 	.mutex = __MUTEX_INITIALIZER(minib_ctx_manager.mutex),
 };
+
+static void minib_free_thread(struct minib_thread *thread)
+{
+	put_pid(thread->tid);
+	kfree(thread);
+}
+
+static void minib_clear_threads(struct minib_proc *proc)
+{
+	struct rb_root *tree = &proc->rb_threads;
+	struct minib_thread *thread, *tmp;
+
+	rbtree_postorder_for_each_entry_safe(thread, tmp, tree, rb) {
+		minib_free_thread(thread);
+	}
+
+	*tree = RB_ROOT;
+}
+
+static void minib_insert_thread(struct rb_root *tree,
+				struct minib_thread *thread)
+{
+	struct rb_node **link = &tree->rb_node;
+	struct rb_node *parent = NULL;
+	struct minib_thread *entry;
+	pid_t entry_tid_nr, tid_nr = pid_nr(thread->tid);
+
+	while (*link) {
+		entry = rb_entry(*link, struct minib_thread, rb);
+		entry_tid_nr = pid_nr(entry->tid);
+		parent = *link;
+
+		if (tid_nr < entry_tid_nr) {
+			link = &(*link)->rb_left;
+		} else if (tid_nr > entry_tid_nr) {
+			link = &(*link)->rb_right;
+		} else {
+			// Stale minib_thread, take its spot and free it.
+			rb_replace_node(&entry->rb, &thread->rb, tree);
+			minib_free_thread(entry);
+			return;
+		}
+	}
+
+	rb_link_node(&thread->rb, parent, link);
+	rb_insert_color(&thread->rb, tree);
+}
+
+static struct minib_thread *minib_find_thread(struct rb_root *tree,
+					      struct pid *tid)
+{
+	struct rb_node *node = tree->rb_node;
+	struct minib_thread *entry;
+	pid_t entry_tid_nr, tid_nr = pid_nr(tid);
+
+	while (node) {
+		entry = rb_entry(node, struct minib_thread, rb);
+		entry_tid_nr = pid_nr(entry->tid);
+
+		if (tid_nr < entry_tid_nr) {
+			node = node->rb_left;
+		} else if (tid_nr > entry_tid_nr) {
+			node = node->rb_right;
+		} else {
+			if (tid != entry->tid)
+				return NULL;
+			return entry;
+		}
+	}
+	return NULL;
+}
+
+static int minib_current_thread(struct minib_proc *proc,
+				struct minib_thread **thread)
+{
+	guard(mutex)(&proc->mutex);
+	int result = 0;
+	struct pid *tid = get_pid(task_pid(current));
+	*thread = minib_find_thread(&proc->rb_threads, tid);
+
+	if (!*thread) {
+		// TODO create a freelist of minib threads.
+		struct minib_thread *t =
+			kzalloc(sizeof(struct minib_thread), GFP_KERNEL);
+		if (!t) {
+			result = -ENOMEM;
+			goto fast_return;
+		}
+		t->proc = proc;
+		t->tid = get_pid(tid);
+		minib_insert_thread(&proc->rb_threads, t);
+		*thread = t;
+	}
+
+fast_return:
+	put_pid(tid);
+	return result;
+}
 
 static int minib_get_version(void __user *ubuf)
 {
@@ -127,6 +234,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 		return -ENOMEM;
 
 	proc->pid = get_pid(task_tgid(current));
+	proc->rb_threads = RB_ROOT;
 	mutex_init(&proc->mutex);
 
 	filp->private_data = proc;
@@ -146,6 +254,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 		}
 	}
 
+	minib_clear_threads(proc);
 	put_pid(proc->pid);
 	kfree(proc);
 	return 0;
@@ -154,10 +263,15 @@ static int minib_release(struct inode *inode, struct file *filp)
 static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct minib_proc *proc = filp->private_data;
+	struct minib_thread *thread;
 	void __user *ubuf = (void __user *)arg;
+	int err;
 
 	if (_IOC_TYPE(cmd) != MINIB_IOCTL_MAGIC)
 		return -ENOTTY;
+
+	if ((err = minib_current_thread(proc, &thread)))
+		return err;
 
 	switch (cmd) {
 	case MINIB_GET_VERSION:
@@ -180,6 +294,7 @@ static const struct file_operations minib_fops = {
 	.unlocked_ioctl = minib_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.llseek = noop_llseek,
+	// TODO add flush for cleaning stale threads.
 };
 
 static struct miscdevice minib_misc = {
