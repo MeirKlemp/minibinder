@@ -58,7 +58,21 @@ struct minib_write_read {
 	_IOWR(MINIB_IOCTL_MAGIC, 2, struct minib_set_ctx_manager)
 #define MINIB_WRITE_READ _IOWR(MINIB_IOCTL_MAGIC, 4, struct minib_write_read)
 
+struct minib_transaction_data {
+	__aligned_u64 target;
+	__u32 code;
+	__u32 flags;
+	__aligned_u64 buffer;
+	__aligned_u64 size;
+	__aligned_u64 offsets;
+	__aligned_u64 nr_offsets;
+	__u32 sender_pid;
+	__u32 sender_euid;
+};
+
 #define MINIB_WRITE_MAGIC 'w'
 #define MINIB_READ_MAGIC 'r'
 
+#define MBC_TRANSACTION \
+	_IOW(MINIB_WRITE_MAGIC, 0, struct minib_transaction_data)
 #endif

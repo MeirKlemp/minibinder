@@ -207,11 +207,53 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 	return 0;
 }
 
-static int minib_write_read(struct minib_proc *proc, void __user *ubuf)
+static int minib_write_transaction(struct minib_thread *thread,
+				   void __user *buf)
+{
+	struct minib_transaction_data t;
+	struct minib_proc *target_proc = NULL;
+
+	if (copy_from_user(&t, buf, sizeof(t)))
+		return -EFAULT;
+
+	if (t.target == 0) {
+		scoped_guard(mutex, &minib_ctx_manager.mutex)
+		{
+			if (minib_ctx_manager.proc)
+				target_proc = minib_ctx_manager.proc;
+		}
+	} else {
+		// TODO implement handles per proc.
+	}
+
+	if (!target_proc)
+		return -EINVAL;
+
+	void __user *upayload = u64_to_user_ptr(t.buffer);
+	void *payload = kmalloc(t.size, GFP_KERNEL);
+	if (!payload)
+		return -ENOMEM;
+
+	if (copy_from_user(payload, upayload, t.size))
+		return -EFAULT;
+
+	// TODO handle offsets.
+
+	kuid_t euid = current_euid();
+	t.sender_euid = from_kuid_munged(current_user_ns(), euid);
+	t.sender_pid = pid_nr(thread->proc->pid);
+
+	// TODO put transaction data in target_proc todos.
+
+	return 0;
+}
+
+static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
-	u32 cmd, wsize, rsize;
+	u32 cmd, cmd_size, wsize, rsize;
 	void __user *wbuf, __user *rbuf;
+	int err;
 
 	if (copy_from_user(&wr, ubuf, sizeof(wr)))
 		return -EFAULT;
@@ -231,13 +273,26 @@ static int minib_write_read(struct minib_proc *proc, void __user *ubuf)
 				return -EFAULT;
 			if (_IOC_TYPE(cmd) != MINIB_WRITE_MAGIC)
 				return -ENOTTY;
+			cmd_size = _IOC_SIZE(cmd);
+			if (wr.write_consumed + sizeof(cmd) + cmd_size > wsize)
+				return -EINVAL;
+
 			switch (cmd) {
+			case MBC_TRANSACTION: {
+				err = minib_write_transaction(
+					thread, wbuf + sizeof(cmd));
+				if (err)
+					return err;
+				break;
+			}
 			default:
 				return -ENOTTY;
 			}
+
+			wr.write_consumed += sizeof(cmd) + cmd_size;
 		}
 		if (wr.write_consumed != wsize)
-			return -EFAULT;
+			return -EINVAL;
 	}
 
 	if (rsize > 0) {
@@ -308,7 +363,7 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		result = minib_set_ctx_manager(proc, ubuf);
 		break;
 	case MINIB_WRITE_READ:
-		result = minib_write_read(proc, ubuf);
+		result = minib_write_read(thread, ubuf);
 		break;
 	default:
 		result = -ENOTTY;
