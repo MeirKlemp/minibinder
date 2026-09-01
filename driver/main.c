@@ -68,7 +68,7 @@ static void minib_put_thread_mutex(struct minib_thread *thread)
 {
 	if (thread)
 		kref_put_mutex(&thread->refcount, minib_release_thread_mutex,
-			       &thread->proc->threads_mutex);
+			       &thread->mutex);
 }
 
 static void minib_clear_threads(struct minib_proc *proc)
