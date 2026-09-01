@@ -34,6 +34,7 @@ struct minib_thread {
 	struct minib_proc *proc;
 	struct rb_node rb;
 	struct pid *tid;
+	struct mutex mutex;
 	struct kref refcount;
 };
 
@@ -55,26 +56,12 @@ static void minib_free_thread(struct minib_thread *thread)
 	kfree(thread);
 }
 
-static void minib_release_thread(struct kref *ref)
-{
-	struct minib_thread *thread =
-		container_of(ref, struct minib_thread, refcount);
-	minib_free_thread(thread);
-}
-
 static void minib_release_thread_mutex(struct kref *ref)
 {
 	struct minib_thread *thread =
 		container_of(ref, struct minib_thread, refcount);
-	struct minib_proc *proc = thread->proc;
 	minib_free_thread(thread);
-	mutex_unlock(&proc->threads_mutex);
-}
-
-static void minib_put_thread(struct minib_thread *thread)
-{
-	if (thread)
-		kref_put(&thread->refcount, minib_release_thread);
+	mutex_unlock(&thread->mutex);
 }
 
 static void minib_put_thread_mutex(struct minib_thread *thread)
@@ -90,7 +77,7 @@ static void minib_clear_threads(struct minib_proc *proc)
 	struct minib_thread *thread, *tmp;
 
 	rbtree_postorder_for_each_entry_safe(thread, tmp, tree, rb) {
-		minib_put_thread(thread);
+		minib_put_thread_mutex(thread);
 	}
 
 	*tree = RB_ROOT;
@@ -116,7 +103,7 @@ static void minib_insert_thread(struct rb_root *tree,
 		} else {
 			// Stale minib_thread, take its spot and free it.
 			rb_replace_node(&entry->rb, &thread->rb, tree);
-			minib_put_thread(entry);
+			minib_put_thread_mutex(entry);
 			return;
 		}
 	}
@@ -167,6 +154,7 @@ static int minib_current_thread(struct minib_proc *proc,
 		}
 		t->proc = proc;
 		t->tid = get_pid(tid);
+		mutex_init(&t->mutex);
 		kref_init(&t->refcount);
 		minib_insert_thread(&proc->rb_threads, t);
 		*thread = t;
