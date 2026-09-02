@@ -28,6 +28,8 @@ struct minib_proc {
 	struct pid *pid;
 	struct mutex threads_mutex;
 	struct rb_root rb_threads;
+	struct kref refcount;
+	atomic_t is_alive;
 };
 
 struct minib_thread {
@@ -39,7 +41,7 @@ struct minib_thread {
 
 struct minib_ctx_manager {
 	void __user *object_ptr;
-	struct minib_proc *proc;
+	struct minib_proc *proc; // strong reference
 	struct mutex mutex;
 };
 
@@ -78,6 +80,56 @@ static void minib_clear_threads(struct minib_proc *proc)
 	}
 
 	*tree = RB_ROOT;
+}
+
+static void minib_release_proc(struct kref *ref)
+{
+	struct minib_proc *proc =
+		container_of(ref, struct minib_proc, refcount);
+	minib_clear_threads(proc);
+	put_pid(proc->pid);
+	kfree(proc);
+}
+
+static void minib_put_proc(struct minib_proc *proc)
+{
+	if (proc)
+		kref_put(&proc->refcount, minib_release_proc);
+}
+
+static struct minib_proc *minib_get_proc(struct minib_proc *proc)
+{
+	if (proc)
+		kref_get(&proc->refcount);
+	return proc;
+}
+
+static bool minib_proc_is_alive(struct minib_proc *proc)
+{
+	return atomic_read(&proc->is_alive);
+}
+
+static void minib_ctx_manager_get(struct minib_proc **proc,
+				  void __user **object_ptr)
+{
+	struct minib_proc *release = NULL;
+	*proc = NULL;
+	*object_ptr = NULL;
+	scoped_guard(mutex, &minib_ctx_manager.mutex)
+	{
+		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+		if (ctx_proc) {
+			if (minib_proc_is_alive(ctx_proc)) {
+				*proc = minib_get_proc(ctx_proc);
+				*object_ptr = minib_ctx_manager.object_ptr;
+			} else {
+				release = ctx_proc;
+				minib_ctx_manager.proc = NULL;
+				minib_ctx_manager.object_ptr = NULL;
+			}
+		}
+	}
+	minib_put_proc(release);
 }
 
 static void minib_insert_thread(struct rb_root *tree,
@@ -187,6 +239,7 @@ static int minib_ping(void __user *ubuf)
 static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 {
 	struct minib_set_ctx_manager ctx;
+	struct minib_proc *release = NULL;
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (copy_from_user(&ctx, ubuf, sizeof(ctx)))
@@ -195,11 +248,16 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 		return -EINVAL;
 	scoped_guard(mutex, &minib_ctx_manager.mutex)
 	{
-		if (minib_ctx_manager.proc)
-			return -EBUSY;
+		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+		if (ctx_proc) {
+			if (minib_proc_is_alive(ctx_proc))
+				return -EBUSY;
+			release = ctx_proc;
+		}
 		minib_ctx_manager.object_ptr = u64_to_user_ptr(ctx.object.ptr);
-		minib_ctx_manager.proc = proc;
+		minib_ctx_manager.proc = minib_get_proc(proc);
 	}
+	minib_put_proc(release);
 	return 0;
 }
 
@@ -209,34 +267,39 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_transaction_data t;
 	struct minib_proc *target_proc = NULL;
 	void __user *target = NULL;
+	int result = 0;
 
-	if (copy_from_user(&t, buf, sizeof(t)))
-		return -EFAULT;
+	if (copy_from_user(&t, buf, sizeof(t))) {
+		result = -EFAULT;
+		goto out;
+	}
 
 	if (t.target == 0) {
-		scoped_guard(mutex, &minib_ctx_manager.mutex)
-		{
-			if (minib_ctx_manager.proc) {
-				target_proc = minib_ctx_manager.proc;
-				target = minib_ctx_manager.object_ptr;
-			}
-		}
+		minib_ctx_manager_get(&target_proc, &target);
 	} else {
 		// TODO implement handles per proc.
 	}
 
-	if (!target_proc)
-		return -EINVAL;
+	if (!target_proc) {
+		result = -EINVAL;
+		goto out;
+	}
 
 	t.target = (__u64)(uintptr_t)target;
 
+	// TODO use mmap instead of kernel payload.
 	void __user *upayload = u64_to_user_ptr(t.buffer);
 	void *payload = kmalloc(t.size, GFP_KERNEL);
-	if (!payload)
-		return -ENOMEM;
+	if (!payload) {
+		result = -ENOMEM;
+		goto out_put_proc;
+	}
 
-	if (copy_from_user(payload, upayload, t.size))
-		return -EFAULT;
+	if (copy_from_user(payload, upayload, t.size)) {
+		kfree(payload);
+		result = -EFAULT;
+		goto out_put_proc;
+	}
 
 	// TODO handle offsets.
 
@@ -246,7 +309,10 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	// TODO put transaction data in target_proc todos.
 
-	return 0;
+out_put_proc:
+	minib_put_proc(target_proc);
+out:
+	return result;
 }
 
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
@@ -313,6 +379,8 @@ static int minib_open(struct inode *inode, struct file *filp)
 	proc->pid = get_pid(task_tgid(current));
 	proc->rb_threads = RB_ROOT;
 	mutex_init(&proc->threads_mutex);
+	kref_init(&proc->refcount);
+	atomic_set(&proc->is_alive, 1);
 
 	filp->private_data = proc;
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
@@ -322,18 +390,8 @@ static int minib_open(struct inode *inode, struct file *filp)
 static int minib_release(struct inode *inode, struct file *filp)
 {
 	struct minib_proc *proc = filp->private_data;
-
-	scoped_guard(mutex, &minib_ctx_manager.mutex)
-	{
-		if (proc == minib_ctx_manager.proc) {
-			minib_ctx_manager.object_ptr = NULL;
-			minib_ctx_manager.proc = NULL;
-		}
-	}
-
-	minib_clear_threads(proc);
-	put_pid(proc->pid);
-	kfree(proc);
+	atomic_set(&proc->is_alive, 0);
+	minib_put_proc(proc);
 	return 0;
 }
 
@@ -400,6 +458,7 @@ static int __init minib_init(void)
 static void __exit minib_exit(void)
 {
 	misc_deregister(&minib_misc);
+	minib_put_proc(minib_ctx_manager.proc);
 }
 
 module_init(minib_init);
