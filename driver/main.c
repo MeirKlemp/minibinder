@@ -16,6 +16,7 @@
 #include <linux/pid.h>
 #include <linux/rbtree.h>
 #include <linux/kref.h>
+#include <linux/list.h>
 
 #include <uapi/minibinder.h>
 
@@ -30,6 +31,8 @@ struct minib_proc {
 	struct rb_root rb_threads;
 	struct kref refcount;
 	atomic_t is_alive;
+	struct mutex todos_mutex;
+	struct list_head todos; // TODO bound todos size and transaction size.
 };
 
 struct minib_thread {
@@ -37,6 +40,11 @@ struct minib_thread {
 	struct rb_node rb;
 	struct pid *tid;
 	struct kref refcount;
+};
+
+struct minib_todo {
+	struct list_head node;
+	struct minib_transaction_data transaction;
 };
 
 struct minib_ctx_manager {
@@ -82,11 +90,20 @@ static void minib_clear_threads(struct minib_proc *proc)
 	*tree = RB_ROOT;
 }
 
+static void minib_clear_todos(struct minib_proc *proc) {
+	struct minib_todo *e, *tmp;
+	list_for_each_entry_safe(e, tmp, &proc->todos, node) {
+		list_del(&e->node);
+		kfree(e);
+	}
+}
+
 static void minib_release_proc(struct kref *ref)
 {
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
 	minib_clear_threads(proc);
+	minib_clear_todos(proc);
 	put_pid(proc->pid);
 	kfree(proc);
 }
@@ -264,17 +281,26 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 static int minib_write_transaction(struct minib_thread *thread,
 				   void __user *buf)
 {
-	struct minib_transaction_data t;
+	struct minib_todo *todo;
+	struct minib_transaction_data *t;
 	struct minib_proc *target_proc = NULL;
 	void __user *target = NULL;
 	int result = 0;
 
-	if (copy_from_user(&t, buf, sizeof(t))) {
+	todo = kzalloc(sizeof(*todo), GFP_KERNEL);
+	if (!todo) {
+		result = -ENOMEM;
+		goto out;
+	}
+
+	t = &todo->transaction;
+
+	if (copy_from_user(t, buf, sizeof(*t))) {
 		result = -EFAULT;
 		goto out;
 	}
 
-	if (t.target == 0) {
+	if (t->target == 0) {
 		minib_ctx_manager_get(&target_proc, &target);
 	} else {
 		// TODO implement handles per proc.
@@ -285,17 +311,18 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	t.target = (__u64)(uintptr_t)target;
+	t->target = (__u64)(uintptr_t)target;
 
 	// TODO use mmap instead of kernel payload.
-	void __user *upayload = u64_to_user_ptr(t.buffer);
-	void *payload = kmalloc(t.size, GFP_KERNEL);
+	void __user *upayload = u64_to_user_ptr(t->buffer);
+	void *payload = kmalloc(t->size, GFP_KERNEL);
 	if (!payload) {
 		result = -ENOMEM;
 		goto out_put_proc;
 	}
+	t->buffer = (__u64)(uintptr_t)payload;
 
-	if (copy_from_user(payload, upayload, t.size)) {
+	if (copy_from_user(payload, upayload, t->size)) {
 		kfree(payload);
 		result = -EFAULT;
 		goto out_put_proc;
@@ -304,14 +331,19 @@ static int minib_write_transaction(struct minib_thread *thread,
 	// TODO handle offsets.
 
 	kuid_t euid = current_euid();
-	t.sender_euid = from_kuid_munged(current_user_ns(), euid);
-	t.sender_pid = pid_nr(thread->proc->pid);
+	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
+	t->sender_pid = pid_nr(thread->proc->pid);
 
-	// TODO put transaction data in target_proc todos.
+	scoped_guard(mutex, &target_proc->todos_mutex)
+	{
+		list_add_tail(&todo->node, &target_proc->todos);
+	}
+	todo = NULL;
 
 out_put_proc:
 	minib_put_proc(target_proc);
 out:
+	kfree(todo);
 	return result;
 }
 
@@ -381,6 +413,8 @@ static int minib_open(struct inode *inode, struct file *filp)
 	mutex_init(&proc->threads_mutex);
 	kref_init(&proc->refcount);
 	atomic_set(&proc->is_alive, 1);
+	mutex_init(&proc->todos_mutex);
+	INIT_LIST_HEAD(&proc->todos);
 
 	filp->private_data = proc;
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
