@@ -212,6 +212,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 {
 	struct minib_transaction_data t;
 	struct minib_proc *target_proc = NULL;
+	void __user *target = NULL;
 
 	if (copy_from_user(&t, buf, sizeof(t)))
 		return -EFAULT;
@@ -219,8 +220,10 @@ static int minib_write_transaction(struct minib_thread *thread,
 	if (t.target == 0) {
 		scoped_guard(mutex, &minib_ctx_manager.mutex)
 		{
-			if (minib_ctx_manager.proc)
+			if (minib_ctx_manager.proc) {
 				target_proc = minib_ctx_manager.proc;
+				target = minib_ctx_manager.object_ptr;
+			}
 		}
 	} else {
 		// TODO implement handles per proc.
@@ -228,6 +231,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	if (!target_proc)
 		return -EINVAL;
+
+	t.target = (__u64)(uintptr_t)target;
 
 	void __user *upayload = u64_to_user_ptr(t.buffer);
 	void *payload = kmalloc(t.size, GFP_KERNEL);
