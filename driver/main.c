@@ -90,7 +90,8 @@ static void minib_clear_threads(struct minib_proc *proc)
 	*tree = RB_ROOT;
 }
 
-static void minib_clear_todos(struct minib_proc *proc) {
+static void minib_clear_todos(struct minib_proc *proc)
+{
 	struct minib_todo *e, *tmp;
 	list_for_each_entry_safe(e, tmp, &proc->todos, node) {
 		list_del(&e->node);
@@ -285,6 +286,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_transaction_data *t;
 	struct minib_proc *target_proc = NULL;
 	void __user *target = NULL;
+	void __user *upayload = NULL, *payload = NULL;
 	int result = 0;
 
 	todo = kzalloc(sizeof(*todo), GFP_KERNEL);
@@ -314,8 +316,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 	t->target = (__u64)(uintptr_t)target;
 
 	// TODO use mmap instead of kernel payload.
-	void __user *upayload = u64_to_user_ptr(t->buffer);
-	void *payload = kmalloc(t->size, GFP_KERNEL);
+	upayload = u64_to_user_ptr(t->buffer);
+	payload = kmalloc(t->size, GFP_KERNEL);
 	if (!payload) {
 		result = -ENOMEM;
 		goto out_put_proc;
@@ -323,7 +325,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 	t->buffer = (__u64)(uintptr_t)payload;
 
 	if (copy_from_user(payload, upayload, t->size)) {
-		kfree(payload);
 		result = -EFAULT;
 		goto out_put_proc;
 	}
@@ -338,11 +339,14 @@ static int minib_write_transaction(struct minib_thread *thread,
 	{
 		list_add_tail(&todo->node, &target_proc->todos);
 	}
+
+	payload = NULL;
 	todo = NULL;
 
 out_put_proc:
 	minib_put_proc(target_proc);
 out:
+	kfree(payload);
 	kfree(todo);
 	return result;
 }
