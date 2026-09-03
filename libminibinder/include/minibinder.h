@@ -7,12 +7,13 @@ extern "C" {
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdbool.h>
 
 #define MINIB_API __attribute__((visibility("default")))
 
 struct minib_driver {
-    int      fd;
+    int fd;
     uint32_t abi_version;
     uint32_t caps;
 };
@@ -20,19 +21,39 @@ struct minib_driver {
 struct minib_data {
     void *buf;
     size_t size;
+    uintptr_t *offsets;
+    size_t nr_offsets;
+    void (*release)(struct minib_data *d);
+};
+
+static inline void minib_data_release(struct minib_data *d) {
+    free(d->buf);
+}
+
+struct minib_transaction {
+    uint32_t code;
+    struct minib_data data;
+    uint32_t flags;
+    uint32_t sender_pid;
+    uint32_t sender_euid;
 };
 
 struct minib_object {
-    bool (*on_transact)(uint32_t code, struct minib_data *data,
-                        struct minib_data *reply, uint32_t flags);
+    bool (*on_transact)(struct minib_transaction *t, struct minib_data *reply);
 };
 
+struct minib_ref {
+    uint64_t handle;
+};
+
+#define minib_ctx_manager_ref ((struct minib_ref){ .handle = 0 })
+
 static inline int minib_get_fd(struct minib_driver *d) {
-    return  d->fd;
+    return d->fd;
 }
 
 static inline bool minib_alive(struct minib_driver *d) {
-    return  d->fd >= 0;
+    return d->fd >= 0;
 }
 
 MINIB_API int minib_open_at(struct minib_driver *d, const char *dev);
@@ -47,6 +68,9 @@ MINIB_API int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out);
 
 MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
                                     struct minib_object *obj);
+
+MINIB_API int minib_transact(struct minib_driver *d, struct minib_ref ref,
+                             struct minib_transaction *t, struct minib_data *reply);
 
 #define MINIB_ERR_BASE 6000
 enum {

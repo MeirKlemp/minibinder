@@ -5,14 +5,23 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 
-static bool on_transact(uint32_t code, struct minib_data *data,
-                        struct minib_data *reply, uint32_t flags) {
-    (void)data;
-    (void)reply;
-    (void)flags;
+static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
+    printf("transaction with code %u from (%u,%u)\n", t->code, t->sender_pid,
+           t->sender_euid);
 
-    printf("transaction with code %u\n", code);
+    size_t reply_size = t->data.size;
+    void *reply_buf = malloc(reply_size);
+    if (!reply_buf)
+        return false;
+
+    memcpy(reply_buf, t->data.buf, reply_size);
+    reply->buf = reply_buf;
+    reply->size = t->data.size;
+    reply->offsets = NULL;
+    reply->nr_offsets = 0;
+    reply->release = minib_data_release;
     return true;
 }
 
@@ -34,7 +43,12 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
+    // wait for a key press
+    getchar();
+
     minib_close(&d);
+
+    puts("service_service: I'm out!");
 
     return 0;
 }
