@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
+
+#include "debug.h"
+#include "types.h"
+
+static int minib_print_threads(struct seq_file *s, struct minib_proc *p)
+{
+	struct rb_node *node;
+	struct minib_pid_node *e;
+	struct minib_thread *t;
+
+	seq_puts(s, "\t\tthreads:\n");
+	scoped_guard(mutex, &p->threads_mutex)
+	{
+		for (node = rb_first(&p->rb_threads); node;
+		     node = rb_next(node)) {
+			e = rb_entry(node, struct minib_pid_node, rb);
+			t = container_of(e, struct minib_thread, node);
+
+			seq_printf(s, "\t\t\t%u: ref=%u\n", pid_nr(t->tid),
+				   kref_read(&t->refcount));
+		}
+	}
+	return 0;
+}
+
+static int minib_print_todos(struct seq_file *s, struct minib_proc *p)
+{
+	struct minib_todo *e;
+	struct minib_transaction_data *t;
+
+	seq_puts(s, "\t\ttodos:\n");
+	scoped_guard(mutex, &p->todos_mutex)
+	{
+		list_for_each_entry(e, &p->todos, node) {
+			t = &e->transaction;
+			seq_printf(
+				s,
+				"\t\t\ttarget=0x%p code=%u size=%llu sender pid=%u euid=%u\n",
+				u64_to_user_ptr(t->target), t->code, t->size,
+				t->sender_pid, t->sender_euid);
+		}
+	}
+	return 0;
+}
+
+static int minib_print_procs(struct seq_file *s)
+{
+	struct rb_node *node;
+	struct minib_pid_node *e;
+	struct minib_proc *p, *ctx_manager;
+	void __user *object_ptr;
+
+	minib_ctx_manager_get(&ctx_manager, &object_ptr);
+	if (ctx_manager)
+		seq_printf(s, "context manager: pid=%u object=0x%p\n\n",
+			   pid_nr(ctx_manager->pid), object_ptr);
+	else
+		seq_puts(s, "context manager: not set\n\n");
+
+	seq_puts(s, "procs:\n");
+	scoped_guard(mutex, &minib_context.procs_mutex)
+	{
+		for (node = rb_first(&minib_context.procs); node;
+		     node = rb_next(node)) {
+			e = rb_entry(node, struct minib_pid_node, rb);
+			p = container_of(e, struct minib_proc, node);
+
+			seq_printf(s, "\t%u:", pid_nr(p->pid));
+			if (minib_proc_is_alive(p))
+				seq_puts(s, " alive");
+			else
+				seq_puts(s, " dead");
+			if (p == ctx_manager)
+				seq_puts(s, " ctx");
+			seq_printf(s, " ref=%u\n", kref_read(&p->refcount));
+
+			minib_print_threads(s, p);
+			minib_print_todos(s, p);
+		}
+	}
+
+	minib_put_proc(ctx_manager);
+	return 0;
+}
+
+static int minib_debug_show(struct seq_file *s, void *unused)
+{
+	seq_printf(s, "minibiner version %u.%u ABI 0x%x\n\n",
+		   MINIB_ABI_VERSION_MAJOR, MINIB_ABI_VERSION_MINOR,
+		   MINIB_ABI_VERSION);
+
+	minib_print_procs(s);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(minib_debug);
+
+static struct dentry *minib_debug_dent;
+
+void minib_debug_create(void)
+{
+	minib_debug_dent = debugfs_create_file("minibinder", 0444, NULL, NULL,
+					       &minib_debug_fops);
+}
+
+void minib_debug_destroy(void)
+{
+	debugfs_remove_recursive(minib_debug_dent);
+}

@@ -3,7 +3,7 @@
 
 obj-m += minibinder.o
 
-minibinder-y := main.o rb_pid.o
+minibinder-y := main.o rb_pid.o debug.o
 
 # uapi headers live in the project-wide include/ dir
 ccflags-y += -I$(src)/../include

@@ -20,49 +20,16 @@
 
 #include <uapi/minibinder.h>
 
+#include "types.h"
 #include "rb_pid.h"
+#include "debug.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
-struct minib_proc {
-	struct pid *pid;
-	struct mutex threads_mutex;
-	struct rb_root rb_threads;
-	struct kref refcount;
-	atomic_t is_alive;
-	struct minib_pid_node node;
-	struct mutex todos_mutex;
-	struct list_head todos; // TODO bound todos size and transaction size.
-};
-
-struct minib_thread {
-	struct minib_proc *proc;
-	struct minib_pid_node node;
-	struct pid *tid;
-	struct kref refcount;
-};
-
-struct minib_todo {
-	struct list_head node;
-	struct minib_transaction_data transaction;
-};
-
-struct minib_ctx_manager {
-	void __user *object_ptr;
-	struct minib_proc *proc; // strong reference
-	struct mutex mutex;
-};
-
-struct minib_context {
-	struct minib_ctx_manager ctx_manager;
-	struct mutex procs_mutex;
-	struct rb_root procs;
-};
-
-static struct minib_context minib_context = {
+struct minib_context minib_context = {
 	.ctx_manager = {
 		.object_ptr = NULL,
 		.proc = NULL,
@@ -72,26 +39,33 @@ static struct minib_context minib_context = {
 	.procs = RB_ROOT,
 };
 
-static void minib_free_thread(struct minib_thread *thread)
+void minib_free_thread(struct minib_thread *thread)
 {
 	put_pid(thread->tid);
 	kfree(thread);
 }
 
-static void minib_release_thread(struct kref *ref)
+void minib_release_thread(struct kref *ref)
 {
 	struct minib_thread *thread =
 		container_of(ref, struct minib_thread, refcount);
 	minib_free_thread(thread);
 }
 
-static void minib_put_thread(struct minib_thread *thread)
+void minib_put_thread(struct minib_thread *thread)
 {
 	if (thread)
 		kref_put(&thread->refcount, minib_release_thread);
 }
 
-static void minib_clear_threads(struct minib_proc *proc)
+struct minib_thread *minib_get_thread(struct minib_thread *thread)
+{
+	if (thread)
+		kref_get(&thread->refcount);
+	return thread;
+}
+
+void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root *tree = &proc->rb_threads;
 	struct minib_pid_node *node, *tmp;
@@ -105,7 +79,7 @@ static void minib_clear_threads(struct minib_proc *proc)
 	*tree = RB_ROOT;
 }
 
-static void minib_clear_todos(struct minib_proc *proc)
+void minib_clear_todos(struct minib_proc *proc)
 {
 	struct minib_todo *e, *tmp;
 
@@ -115,7 +89,7 @@ static void minib_clear_todos(struct minib_proc *proc)
 	}
 }
 
-static void minib_release_proc(struct kref *ref)
+void minib_release_proc(struct kref *ref)
 {
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
@@ -125,26 +99,25 @@ static void minib_release_proc(struct kref *ref)
 	kfree(proc);
 }
 
-static void minib_put_proc(struct minib_proc *proc)
+void minib_put_proc(struct minib_proc *proc)
 {
 	if (proc)
 		kref_put(&proc->refcount, minib_release_proc);
 }
 
-static struct minib_proc *minib_get_proc(struct minib_proc *proc)
+struct minib_proc *minib_get_proc(struct minib_proc *proc)
 {
 	if (proc)
 		kref_get(&proc->refcount);
 	return proc;
 }
 
-static bool minib_proc_is_alive(struct minib_proc *proc)
+bool minib_proc_is_alive(struct minib_proc *proc)
 {
 	return atomic_read(&proc->is_alive);
 }
 
-static void minib_ctx_manager_get(struct minib_proc **proc,
-				  void __user **object_ptr)
+void minib_ctx_manager_get(struct minib_proc **proc, void __user **object_ptr)
 {
 	struct minib_proc *release = NULL;
 	*proc = NULL;
@@ -537,12 +510,20 @@ static struct miscdevice minib_misc = {
 
 static int __init minib_init(void)
 {
-	return misc_register(&minib_misc);
+	int result = misc_register(&minib_misc);
+
+	if (result)
+		goto out;
+
+	minib_debug_create();
+out:
+	return result;
 }
 
 static void __exit minib_exit(void)
 {
 	misc_deregister(&minib_misc);
+	minib_debug_destroy();
 	minib_put_proc(minib_context.ctx_manager.proc);
 }
 
