@@ -204,6 +204,7 @@ static int minib_current_thread(struct minib_proc *proc,
 		t->proc = proc;
 		t->tid = get_pid(tid);
 		kref_init(&t->refcount);
+		minib_pid_node_init(&t->node, pid_nr(tid));
 		minib_insert_thread(&proc->rb_threads, t);
 		*thread = t;
 	}

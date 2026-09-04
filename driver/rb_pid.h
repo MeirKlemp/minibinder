@@ -10,6 +10,12 @@ struct minib_pid_node {
 	pid_t nr;
 };
 
+static inline void minib_pid_node_init(struct minib_pid_node *node, pid_t nr)
+{
+	RB_CLEAR_NODE(&node->rb);
+	node->nr = nr;
+}
+
 // if a node with the same pid nr exists, returns -EEXIST and existing
 // will point to it.
 // existing can be null.
