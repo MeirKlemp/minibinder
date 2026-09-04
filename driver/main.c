@@ -20,6 +20,8 @@
 
 #include <uapi/minibinder.h>
 
+#include "rb_pid.h"
+
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
@@ -37,7 +39,7 @@ struct minib_proc {
 
 struct minib_thread {
 	struct minib_proc *proc;
-	struct rb_node rb;
+	struct minib_pid_node node;
 	struct pid *tid;
 	struct kref refcount;
 };
@@ -81,9 +83,11 @@ static void minib_put_thread(struct minib_thread *thread)
 static void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root *tree = &proc->rb_threads;
-	struct minib_thread *thread, *tmp;
+	struct minib_pid_node *node, *tmp;
+	struct minib_thread *thread;
 
-	rbtree_postorder_for_each_entry_safe(thread, tmp, tree, rb) {
+	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
+		thread = container_of(node, struct minib_thread, node);
 		minib_put_thread(thread);
 	}
 
@@ -153,54 +157,28 @@ static void minib_ctx_manager_get(struct minib_proc **proc,
 static void minib_insert_thread(struct rb_root *tree,
 				struct minib_thread *thread)
 {
-	struct rb_node **link = &tree->rb_node;
-	struct rb_node *parent = NULL;
-	struct minib_thread *entry;
-	pid_t entry_tid_nr, tid_nr = pid_nr(thread->tid);
-
-	while (*link) {
-		entry = rb_entry(*link, struct minib_thread, rb);
-		entry_tid_nr = pid_nr(entry->tid);
-		parent = *link;
-
-		if (tid_nr < entry_tid_nr) {
-			link = &(*link)->rb_left;
-		} else if (tid_nr > entry_tid_nr) {
-			link = &(*link)->rb_right;
-		} else {
-			// Stale minib_thread, take its spot and free it.
-			rb_replace_node(&entry->rb, &thread->rb, tree);
-			minib_put_thread(entry);
-			return;
-		}
+	struct minib_thread *old_thread;
+	struct minib_pid_node *old;
+	if (minib_pid_insert(tree, &thread->node, &old)) {
+		// Stale minib_thread, take its spot and free it.
+		old_thread = container_of(old, struct minib_thread, node);
+		minib_pid_replace(tree, old, &thread->node);
+		minib_put_thread(old_thread);
 	}
-
-	rb_link_node(&thread->rb, parent, link);
-	rb_insert_color(&thread->rb, tree);
 }
 
 static struct minib_thread *minib_find_thread(struct rb_root *tree,
 					      struct pid *tid)
 {
-	struct rb_node *node = tree->rb_node;
-	struct minib_thread *entry;
-	pid_t entry_tid_nr, tid_nr = pid_nr(tid);
-
-	while (node) {
-		entry = rb_entry(node, struct minib_thread, rb);
-		entry_tid_nr = pid_nr(entry->tid);
-
-		if (tid_nr < entry_tid_nr) {
-			node = node->rb_left;
-		} else if (tid_nr > entry_tid_nr) {
-			node = node->rb_right;
-		} else {
-			if (tid != entry->tid)
-				return NULL;
-			return entry;
-		}
-	}
-	return NULL;
+	struct minib_thread *found_thread;
+	struct minib_pid_node *found = minib_pid_find(tree, pid_nr(tid));
+	if (!found)
+		return NULL;
+	found_thread = container_of(found, struct minib_thread, node);
+	if (found_thread->tid != tid)
+		// Stale minib_thread.
+		return NULL;
+	return found_thread;
 }
 
 static int minib_current_thread(struct minib_proc *proc,
