@@ -33,6 +33,7 @@ struct minib_proc {
 	struct rb_root rb_threads;
 	struct kref refcount;
 	atomic_t is_alive;
+	struct minib_pid_node node;
 	struct mutex todos_mutex;
 	struct list_head todos; // TODO bound todos size and transaction size.
 };
@@ -55,10 +56,20 @@ struct minib_ctx_manager {
 	struct mutex mutex;
 };
 
-static struct minib_ctx_manager minib_ctx_manager = {
-	.object_ptr = NULL,
-	.proc = NULL,
-	.mutex = __MUTEX_INITIALIZER(minib_ctx_manager.mutex),
+struct minib_context {
+	struct minib_ctx_manager ctx_manager;
+	struct mutex procs_mutex;
+	struct rb_root procs;
+};
+
+static struct minib_context minib_context = {
+	.ctx_manager = {
+		.object_ptr = NULL,
+		.proc = NULL,
+		.mutex = __MUTEX_INITIALIZER(minib_context.ctx_manager.mutex),
+	},
+	.procs_mutex = __MUTEX_INITIALIZER(minib_context.procs_mutex),
+	.procs = RB_ROOT,
 };
 
 static void minib_free_thread(struct minib_thread *thread)
@@ -138,22 +149,66 @@ static void minib_ctx_manager_get(struct minib_proc **proc,
 	struct minib_proc *release = NULL;
 	*proc = NULL;
 	*object_ptr = NULL;
-	scoped_guard(mutex, &minib_ctx_manager.mutex)
+	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+		struct minib_proc *ctx_proc = minib_context.ctx_manager.proc;
 
 		if (ctx_proc) {
 			if (minib_proc_is_alive(ctx_proc)) {
 				*proc = minib_get_proc(ctx_proc);
-				*object_ptr = minib_ctx_manager.object_ptr;
+				*object_ptr =
+					minib_context.ctx_manager.object_ptr;
 			} else {
 				release = ctx_proc;
-				minib_ctx_manager.proc = NULL;
-				minib_ctx_manager.object_ptr = NULL;
+				minib_context.ctx_manager.proc = NULL;
+				minib_context.ctx_manager.object_ptr = NULL;
 			}
 		}
 	}
 	minib_put_proc(release);
+}
+
+static void minib_insert_proc(struct rb_root *tree, struct minib_proc *proc)
+{
+	struct minib_proc *old_proc;
+	struct minib_pid_node *old;
+
+	if (minib_pid_insert(tree, &proc->node, &old)) {
+		// Stale minib_proc, take its spot and free it.
+		old_proc = container_of(old, struct minib_proc, node);
+		minib_pid_replace(tree, old, &proc->node);
+		minib_put_proc(old_proc);
+	}
+}
+
+static void minib_insert_proc_to_context(struct minib_proc *proc)
+{
+	minib_get_proc(proc);
+	scoped_guard(mutex, &minib_context.procs_mutex)
+	{
+		minib_insert_proc(&minib_context.procs, proc);
+	}
+}
+
+static void minib_erase_proc_from_context(struct minib_proc *proc)
+{
+	struct minib_proc *ctx_manager_proc = NULL;
+
+	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
+	{
+		if (proc == minib_context.ctx_manager.proc) {
+			ctx_manager_proc = proc;
+			minib_context.ctx_manager.proc = NULL;
+			minib_context.ctx_manager.object_ptr = NULL;
+		}
+	}
+	minib_put_proc(ctx_manager_proc);
+
+	scoped_guard(mutex, &minib_context.procs_mutex)
+	{
+		minib_pid_erase(&minib_context.procs, &proc->node);
+	}
+	minib_put_proc(proc);
 }
 
 static void minib_insert_thread(struct rb_root *tree,
@@ -250,17 +305,18 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 		return -EFAULT;
 	if (!ctx.object.ptr)
 		return -EINVAL;
-	scoped_guard(mutex, &minib_ctx_manager.mutex)
+	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+		struct minib_proc *ctx_proc = minib_context.ctx_manager.proc;
 
 		if (ctx_proc) {
 			if (minib_proc_is_alive(ctx_proc))
 				return -EBUSY;
 			release = ctx_proc;
 		}
-		minib_ctx_manager.object_ptr = u64_to_user_ptr(ctx.object.ptr);
-		minib_ctx_manager.proc = minib_get_proc(proc);
+		minib_context.ctx_manager.object_ptr =
+			u64_to_user_ptr(ctx.object.ptr);
+		minib_context.ctx_manager.proc = minib_get_proc(proc);
 	}
 	minib_put_proc(release);
 	return 0;
@@ -403,8 +459,11 @@ static int minib_open(struct inode *inode, struct file *filp)
 	mutex_init(&proc->threads_mutex);
 	kref_init(&proc->refcount);
 	atomic_set(&proc->is_alive, 1);
+	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
 	mutex_init(&proc->todos_mutex);
 	INIT_LIST_HEAD(&proc->todos);
+
+	minib_insert_proc_to_context(proc);
 
 	filp->private_data = proc;
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
@@ -416,6 +475,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	struct minib_proc *proc = filp->private_data;
 
 	atomic_set(&proc->is_alive, 0);
+	minib_erase_proc_from_context(proc);
 	minib_put_proc(proc);
 	return 0;
 }
@@ -483,7 +543,7 @@ static int __init minib_init(void)
 static void __exit minib_exit(void)
 {
 	misc_deregister(&minib_misc);
-	minib_put_proc(minib_ctx_manager.proc);
+	minib_put_proc(minib_context.ctx_manager.proc);
 }
 
 module_init(minib_init);
