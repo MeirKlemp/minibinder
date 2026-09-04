@@ -97,6 +97,7 @@ static void minib_clear_threads(struct minib_proc *proc)
 static void minib_clear_todos(struct minib_proc *proc)
 {
 	struct minib_todo *e, *tmp;
+
 	list_for_each_entry_safe(e, tmp, &proc->todos, node) {
 		list_del(&e->node);
 		kfree(e);
@@ -140,6 +141,7 @@ static void minib_ctx_manager_get(struct minib_proc **proc,
 	scoped_guard(mutex, &minib_ctx_manager.mutex)
 	{
 		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+
 		if (ctx_proc) {
 			if (minib_proc_is_alive(ctx_proc)) {
 				*proc = minib_get_proc(ctx_proc);
@@ -159,6 +161,7 @@ static void minib_insert_thread(struct rb_root *tree,
 {
 	struct minib_thread *old_thread;
 	struct minib_pid_node *old;
+
 	if (minib_pid_insert(tree, &thread->node, &old)) {
 		// Stale minib_thread, take its spot and free it.
 		old_thread = container_of(old, struct minib_thread, node);
@@ -172,6 +175,7 @@ static struct minib_thread *minib_find_thread(struct rb_root *tree,
 {
 	struct minib_thread *found_thread;
 	struct minib_pid_node *found = minib_pid_find(tree, pid_nr(tid));
+
 	if (!found)
 		return NULL;
 	found_thread = container_of(found, struct minib_thread, node);
@@ -214,6 +218,7 @@ out_put_pid:
 static int minib_get_version(void __user *ubuf)
 {
 	struct minib_get_version v;
+
 	memset(&v, 0, sizeof(v));
 	v.abi_version = MINIB_ABI_VERSION;
 	if (copy_to_user(ubuf, &v, sizeof(v)))
@@ -224,6 +229,7 @@ static int minib_get_version(void __user *ubuf)
 static int minib_ping(void __user *ubuf)
 {
 	struct minib_ping p;
+
 	if (copy_from_user(&p, ubuf, sizeof(p)))
 		return -EFAULT;
 	p.out = p.in + 1;
@@ -236,6 +242,7 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 {
 	struct minib_set_ctx_manager ctx;
 	struct minib_proc *release = NULL;
+
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (copy_from_user(&ctx, ubuf, sizeof(ctx)))
@@ -245,6 +252,7 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 	scoped_guard(mutex, &minib_ctx_manager.mutex)
 	{
 		struct minib_proc *ctx_proc = minib_ctx_manager.proc;
+
 		if (ctx_proc) {
 			if (minib_proc_is_alive(ctx_proc))
 				return -EBUSY;
@@ -265,9 +273,10 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_proc *target_proc = NULL;
 	void __user *target = NULL;
 	void __user *upayload = NULL, *payload = NULL;
+	kuid_t euid = current_euid();
 	int result = 0;
 
-	todo = kzalloc(sizeof(*todo), GFP_KERNEL);
+	todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
 	if (!todo) {
 		result = -ENOMEM;
 		goto out;
@@ -280,11 +289,9 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	if (t->target == 0) {
+	// TODO implement handles per proc.
+	if (t->target == 0)
 		minib_ctx_manager_get(&target_proc, &target);
-	} else {
-		// TODO implement handles per proc.
-	}
 
 	if (!target_proc) {
 		result = -EINVAL;
@@ -309,7 +316,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	// TODO handle offsets.
 
-	kuid_t euid = current_euid();
 	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
 	t->sender_pid = pid_nr(thread->proc->pid);
 
@@ -386,7 +392,8 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 
 static int minib_open(struct inode *inode, struct file *filp)
 {
-	struct minib_proc *proc = kzalloc(sizeof(*proc), GFP_KERNEL);
+	struct minib_proc *proc = kzalloc_obj(struct minib_proc, GFP_KERNEL);
+
 	if (!proc)
 		return -ENOMEM;
 
@@ -406,6 +413,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 static int minib_release(struct inode *inode, struct file *filp)
 {
 	struct minib_proc *proc = filp->private_data;
+
 	atomic_set(&proc->is_alive, 0);
 	minib_put_proc(proc);
 	return 0;

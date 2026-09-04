@@ -6,6 +6,9 @@
 #   make tests      userspace test programs (tests/)
 #   make samples    userspace samples programs (samples/)
 #   make cc         regenerate compile_commands.json for clangd/editors
+#   make check-format   clang-format + checkpatch.pl over driver/ and userspace
+#   make format         reformat all C sources in place (clang-format)
+#   make install-hooks  point git at scripts/hooks (pre-commit format check)
 #
 # Override the kernel tree with KDIR=/path/to/linux.
 
@@ -21,7 +24,8 @@ SAMPLES_DIR  := $(TOP_DIR)/samples
 # Directory layout for the userspace builds lives in common.mk, which the
 # sub-makes include directly; nothing needs exporting here.
 
-.PHONY: all driver modules lib tests samples clean modules_install cc
+.PHONY: all driver modules lib tests samples clean modules_install cc \
+	check-format format install-hooks
 
 all: driver lib tests samples
 
@@ -42,6 +46,19 @@ samples: lib
 # built at least once before this will work.
 cc: driver
 	$(TOP_DIR)/scripts/gen-compile-commands.py $(KDIR)
+
+# Both halves of the tree are checked against their own style: kernel style
+# for driver/ and include/uapi/, the 4-space style for libminibinder/, tests/
+# and samples/. KDIR is where checkpatch.pl is found.
+check-format:
+	KDIR=$(KDIR) $(TOP_DIR)/scripts/check-format.sh
+
+format:
+	$(TOP_DIR)/scripts/check-format.sh --fix
+
+install-hooks:
+	git -C $(TOP_DIR) config core.hooksPath scripts/hooks
+	@echo "git hooks installed from scripts/hooks"
 
 modules_install:
 	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) modules_install

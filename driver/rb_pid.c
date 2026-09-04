@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 #include "rb_pid.h"
 
 int minib_pid_insert(struct rb_root *tree, struct minib_pid_node *node,

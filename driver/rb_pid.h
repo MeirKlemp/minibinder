@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 #ifndef MINIB_RB_PID_H_
 #define MINIB_RB_PID_H_
 
