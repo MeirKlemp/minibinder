@@ -16,6 +16,7 @@ static inline void minib_pid_node_init(struct minib_pid_node *node, pid_t nr)
 	node->nr = nr;
 }
 
+// if the same node already on the tree, does nothing.
 // if a node with the same pid nr exists, returns -EEXIST and existing
 // will point to it.
 // existing can be null.

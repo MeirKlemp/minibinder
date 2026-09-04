@@ -7,6 +7,7 @@ int minib_pid_insert(struct rb_root *tree, struct minib_pid_node *node,
 	struct rb_node **link = &tree->rb_node;
 	struct rb_node *parent = NULL;
 	struct minib_pid_node *entry;
+	int result = 0;
 
 	while (*link) {
 		entry = rb_entry(*link, struct minib_pid_node, rb);
@@ -17,15 +18,21 @@ int minib_pid_insert(struct rb_root *tree, struct minib_pid_node *node,
 		else if (node->nr > entry->nr)
 			link = &(*link)->rb_right;
 		else {
-			if (existing)
-				*existing = entry;
-			return -EEXIST;
+			if (node == entry)
+				goto out;
+			else {
+				if (existing)
+					*existing = entry;
+				result = -EEXIST;
+				goto out;
+			}
 		}
 	}
 
 	rb_link_node(&node->rb, parent, link);
 	rb_insert_color(&node->rb, tree);
-	return 0;
+out:
+	return result;
 }
 
 struct minib_pid_node *minib_pid_find(struct rb_root *tree, pid_t nr)
