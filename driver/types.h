@@ -10,19 +10,28 @@
 #include <uapi/minibinder.h>
 
 #include "rb_pid.h"
+#include "rb_u64.h"
 
 #define MINIB_MAX_TODOS 1024
 
 struct minib_proc {
+	struct minib_pid_node node;
 	struct pid *pid;
-	struct mutex threads_mutex;
-	struct rb_root rb_threads;
 	struct kref refcount;
 	atomic_t is_alive;
-	struct minib_pid_node node;
+
+	struct mutex threads_mutex;
+	struct rb_root rb_threads;
+
 	struct mutex todos_mutex;
 	struct list_head todos;
 	u32 nr_todos;
+
+	struct mutex objects_mutex;
+	struct rb_root objects;
+
+	struct mutex handles_mutex;
+	struct rb_root handles;
 };
 
 struct minib_thread {
@@ -37,9 +46,22 @@ struct minib_todo {
 	struct minib_transaction_data transaction;
 };
 
+struct minib_object {
+	void __user *ptr;
+	struct minib_u64_node node;
+	struct kref refcount;
+};
+
+struct minib_handle {
+	u64 nr;
+	struct minib_u64_node node;
+	struct minib_object *ref;
+	struct mutex mutex;
+};
+
 struct minib_ctx_manager {
-	void __user *object_ptr;
-	struct minib_proc *proc; // strong reference
+	struct minib_object *obj;
+	struct minib_proc *proc;
 	struct mutex mutex;
 };
 
@@ -61,6 +83,9 @@ void minib_put_proc(struct minib_proc *proc);
 struct minib_proc *minib_get_proc(struct minib_proc *proc);
 bool minib_proc_is_alive(struct minib_proc *proc);
 
-void minib_ctx_manager_get(struct minib_proc **proc, void __user **object_ptr);
+void minib_put_object(struct minib_object *obj);
+struct minib_object *minib_get_object(struct minib_object *obj);
+
+void minib_ctx_manager_get(struct minib_proc **proc, struct minib_object **obj);
 
 #endif

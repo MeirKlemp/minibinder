@@ -1,5 +1,6 @@
 # out-of-tree kbuild artifacts
 *.o
+*.o.d
 *.ko
 *.mod
 *.mod.c
