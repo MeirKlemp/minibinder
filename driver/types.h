@@ -52,13 +52,11 @@ struct minib_context {
 extern struct minib_context minib_context;
 
 void minib_free_thread(struct minib_thread *thread);
-void minib_release_thread(struct kref *ref);
 void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
 void minib_clear_threads(struct minib_proc *proc);
 void minib_clear_todos(struct minib_proc *proc);
-void minib_release_proc(struct kref *ref);
 void minib_put_proc(struct minib_proc *proc);
 struct minib_proc *minib_get_proc(struct minib_proc *proc);
 bool minib_proc_is_alive(struct minib_proc *proc);

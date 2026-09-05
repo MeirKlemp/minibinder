@@ -45,7 +45,7 @@ void minib_free_thread(struct minib_thread *thread)
 	kfree(thread);
 }
 
-void minib_release_thread(struct kref *ref)
+static void minib_release_thread(struct kref *ref)
 {
 	struct minib_thread *thread =
 		container_of(ref, struct minib_thread, refcount);
@@ -89,7 +89,7 @@ void minib_clear_todos(struct minib_proc *proc)
 	}
 }
 
-void minib_release_proc(struct kref *ref)
+static void minib_release_proc(struct kref *ref)
 {
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
@@ -224,7 +224,7 @@ static int minib_current_thread(struct minib_proc *proc,
 	if (!*thread) {
 		// TODO create a freelist of minib threads.
 		struct minib_thread *t =
-			kzalloc(sizeof(struct minib_thread), GFP_KERNEL);
+			kzalloc_obj(struct minib_thread, GFP_KERNEL);
 		if (!t) {
 			result = -ENOMEM;
 			goto out_put_pid;
