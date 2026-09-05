@@ -11,6 +11,8 @@
 
 #include "rb_pid.h"
 
+#define MINIB_MAX_TODOS 1024
+
 struct minib_proc {
 	struct pid *pid;
 	struct mutex threads_mutex;
@@ -19,7 +21,8 @@ struct minib_proc {
 	atomic_t is_alive;
 	struct minib_pid_node node;
 	struct mutex todos_mutex;
-	struct list_head todos; // TODO bound todos size and transaction size.
+	struct list_head todos;
+	u32 nr_todos;
 };
 
 struct minib_thread {

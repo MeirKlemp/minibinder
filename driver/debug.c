@@ -31,9 +31,9 @@ static int minib_print_todos(struct seq_file *s, struct minib_proc *p)
 	struct minib_todo *e;
 	struct minib_transaction_data *t;
 
-	seq_puts(s, "\t\ttodos:\n");
 	scoped_guard(mutex, &p->todos_mutex)
 	{
+		seq_printf(s, "\t\ttodos (%u):\n", p->nr_todos);
 		list_for_each_entry(e, &p->todos, node) {
 			t = &e->transaction;
 			seq_printf(

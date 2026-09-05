@@ -351,7 +351,13 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	scoped_guard(mutex, &target_proc->todos_mutex)
 	{
+		if (target_proc->nr_todos >= MINIB_MAX_TODOS) {
+			result = -EBUSY;
+			goto out_put_proc;
+		}
+
 		list_add_tail(&todo->node, &target_proc->todos);
+		target_proc->nr_todos += 1;
 	}
 
 	payload = NULL;
