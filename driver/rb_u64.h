@@ -36,6 +36,7 @@ static inline void minib_u64_replace(struct rb_root *tree,
 				     struct minib_u64_node *new)
 {
 	rb_replace_node(&old->rb, &new->rb, tree);
+	RB_CLEAR_NODE(&old->rb);
 }
 
 #endif

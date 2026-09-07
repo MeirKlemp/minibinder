@@ -40,7 +40,7 @@ struct minib_context minib_context = {
 	.procs = RB_ROOT,
 };
 
-void minib_free_thread(struct minib_thread *thread)
+static void minib_free_thread(struct minib_thread *thread)
 {
 	put_pid(thread->tid);
 	kfree(thread);
@@ -66,7 +66,7 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
-void minib_clear_threads(struct minib_proc *proc)
+static void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root *tree = &proc->rb_threads;
 	struct minib_pid_node *node, *tmp;
@@ -94,7 +94,7 @@ static void minib_clear_objects(struct minib_proc *proc)
 	*tree = RB_ROOT;
 }
 
-void minib_clear_todos(struct minib_proc *proc)
+static void minib_clear_todos(struct minib_proc *proc)
 {
 	struct minib_todo *e, *tmp;
 
@@ -173,15 +173,6 @@ static void minib_insert_proc(struct rb_root *tree, struct minib_proc *proc)
 	}
 }
 
-static void minib_insert_proc_to_context(struct minib_proc *proc)
-{
-	minib_get_proc(proc);
-	scoped_guard(mutex, &minib_context.procs_mutex)
-	{
-		minib_insert_proc(&minib_context.procs, proc);
-	}
-}
-
 static void minib_erase_proc_from_context(struct minib_proc *proc)
 {
 	struct minib_proc *ctx_manager_proc = NULL;
@@ -204,6 +195,20 @@ static void minib_erase_proc_from_context(struct minib_proc *proc)
 		minib_pid_erase(&minib_context.procs, &proc->node);
 	}
 	minib_put_proc(proc);
+}
+
+static struct minib_proc *minib_find_proc(struct rb_root *tree, struct pid *pid)
+{
+	struct minib_proc *found_proc;
+	struct minib_pid_node *found = minib_pid_find(tree, pid_nr(pid));
+
+	if (!found)
+		return NULL;
+	found_proc = container_of(found, struct minib_proc, node);
+	if (found_proc->pid != pid)
+		// Stale minib_proc.
+		return NULL;
+	return found_proc;
 }
 
 static void minib_insert_thread(struct rb_root *tree,
@@ -450,19 +455,9 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	t->target = (__u64)(uintptr_t)target->ptr;
 
-	// TODO use mmap instead of kernel payload.
+	// TODO copy payload into target mmap
 	upayload = u64_to_user_ptr(t->buffer);
-	payload = kmalloc(t->size, GFP_KERNEL);
-	if (!payload) {
-		result = -ENOMEM;
-		goto out_put_target;
-	}
-	t->buffer = (__u64)(uintptr_t)payload;
-
-	if (copy_from_user(payload, upayload, t->size)) {
-		result = -EFAULT;
-		goto out_put_target;
-	}
+	t->buffer = 0;
 
 	// TODO handle offsets.
 
@@ -549,12 +544,24 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 
 static int minib_open(struct inode *inode, struct file *filp)
 {
-	struct minib_proc *proc = kzalloc_obj(struct minib_proc, GFP_KERNEL);
+	struct pid *pid = get_pid(task_tgid(current));
+	struct minib_proc *proc = NULL;
+	int result = 0;
 
-	if (!proc)
-		return -ENOMEM;
+	guard(mutex)(&minib_context.procs_mutex);
+	proc = minib_find_proc(&minib_context.procs, pid);
+	if (proc) {
+		result = -EBUSY;
+		goto out_put_pid;
+	}
 
-	proc->pid = get_pid(task_tgid(current));
+	proc = kzalloc_obj(struct minib_proc, GFP_KERNEL);
+	if (!proc) {
+		result = -ENOMEM;
+		goto out_put_pid;
+	}
+
+	proc->pid = get_pid(pid);
 	kref_init(&proc->refcount);
 	atomic_set(&proc->is_alive, 1);
 	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
@@ -568,17 +575,21 @@ static int minib_open(struct inode *inode, struct file *filp)
 	mutex_init(&proc->handles_mutex);
 	proc->handles = RB_ROOT;
 
-	minib_insert_proc_to_context(proc);
+	minib_insert_proc(&minib_context.procs, proc);
+	minib_get_proc(proc);
 
 	filp->private_data = proc;
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
-	return 0;
+out_put_pid:
+	put_pid(pid);
+	return result;
 }
 
 static int minib_release(struct inode *inode, struct file *filp)
 {
 	struct minib_proc *proc = filp->private_data;
 
+	filp->private_data = NULL;
 	atomic_set(&proc->is_alive, 0);
 	minib_erase_proc_from_context(proc);
 	minib_put_proc(proc);

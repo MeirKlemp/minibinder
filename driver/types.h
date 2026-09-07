@@ -12,6 +12,14 @@
 #include "rb_pid.h"
 #include "rb_u64.h"
 
+/*
+ * Mutexes order:
+ * * never nest locking two minib_context mutexes
+ * * never nest locking two minib_proc mutexes
+ * * minib_context mutexes before minib_proc mutexes
+ * * minib_proc.handles_mutex before minib_handle.mutex
+ */
+
 #define MINIB_MAX_TODOS 1024
 
 struct minib_proc {
@@ -73,18 +81,15 @@ struct minib_context {
 
 extern struct minib_context minib_context;
 
-void minib_free_thread(struct minib_thread *thread);
 void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
-void minib_clear_threads(struct minib_proc *proc);
-void minib_clear_todos(struct minib_proc *proc);
-void minib_put_proc(struct minib_proc *proc);
 struct minib_proc *minib_get_proc(struct minib_proc *proc);
+void minib_put_proc(struct minib_proc *proc);
 bool minib_proc_is_alive(struct minib_proc *proc);
 
-void minib_put_object(struct minib_object *obj);
 struct minib_object *minib_get_object(struct minib_object *obj);
+void minib_put_object(struct minib_object *obj);
 
 void minib_ctx_manager_get(struct minib_proc **proc, struct minib_object **obj);
 

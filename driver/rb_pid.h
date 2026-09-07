@@ -37,6 +37,7 @@ static inline void minib_pid_replace(struct rb_root *tree,
 				     struct minib_pid_node *new)
 {
 	rb_replace_node(&old->rb, &new->rb, tree);
+	RB_CLEAR_NODE(&old->rb);
 }
 
 #endif
