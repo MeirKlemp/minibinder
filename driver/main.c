@@ -80,6 +80,20 @@ void minib_clear_threads(struct minib_proc *proc)
 	*tree = RB_ROOT;
 }
 
+static void minib_clear_objects(struct minib_proc *proc)
+{
+	struct rb_root *tree = &proc->objects;
+	struct minib_u64_node *node, *tmp;
+	struct minib_object *obj;
+
+	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
+		obj = container_of(node, struct minib_object, node);
+		minib_put_object(obj);
+	}
+
+	*tree = RB_ROOT;
+}
+
 void minib_clear_todos(struct minib_proc *proc)
 {
 	struct minib_todo *e, *tmp;
@@ -95,6 +109,7 @@ static void minib_release_proc(struct kref *ref)
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
 	minib_clear_threads(proc);
+	minib_clear_objects(proc);
 	minib_clear_todos(proc);
 	put_pid(proc->pid);
 	kfree(proc);
@@ -383,6 +398,8 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 			}
 			release_proc = ctx_proc;
 			release_obj = minib_context.ctx_manager.obj;
+			minib_context.ctx_manager.proc = NULL;
+			minib_context.ctx_manager.obj = NULL;
 		}
 		result = minib_create_object(&minib_context.ctx_manager.obj,
 					     proc, ctx.object.ptr);
@@ -637,9 +654,21 @@ out:
 
 static void __exit minib_exit(void)
 {
-	misc_deregister(&minib_misc);
+	struct minib_proc *release_proc = NULL;
+	struct minib_object *release_obj = NULL;
+
 	minib_debug_destroy();
-	minib_put_proc(minib_context.ctx_manager.proc);
+	misc_deregister(&minib_misc);
+
+	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
+	{
+		release_proc = minib_context.ctx_manager.proc;
+		release_obj = minib_context.ctx_manager.obj;
+		minib_context.ctx_manager.proc = NULL;
+		minib_context.ctx_manager.obj = NULL;
+	}
+	minib_put_proc(release_proc);
+	minib_put_object(release_obj);
 }
 
 module_init(minib_init);
