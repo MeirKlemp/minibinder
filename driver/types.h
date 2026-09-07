@@ -21,6 +21,7 @@
  */
 
 #define MINIB_MAX_TODOS 1024
+#define MINIB_MAX_OBJECTS 1024
 
 struct minib_proc {
 	struct minib_pid_node node;

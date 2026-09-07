@@ -27,11 +27,18 @@ struct minib_ping {
 	__u32 out;
 };
 
+enum minib_object_ref_type : __u32 {
+	MINIB_PTR,
+	MINIB_HANDLE,
+};
+
 struct minib_object_ref {
 	union {
 		__aligned_u64 ptr;
 		__aligned_u64 handle;
 	};
+	enum minib_object_ref_type type;
+	__u32 __pad;
 };
 
 struct minib_set_ctx_manager {
@@ -63,12 +70,15 @@ struct minib_transaction_data {
 	__u32 code;
 	__u32 flags;
 	__aligned_u64 buffer;
-	__aligned_u64 size;
 	__aligned_u64 offsets;
-	__aligned_u64 nr_offsets;
+	__u32 size;
+	__u32 nr_offsets;
 	__u32 sender_pid;
 	__u32 sender_euid;
 };
+
+#define MINIB_TRANSACTION_MAX_SIZE (1UL < 20)
+#define MINIB_TRANSACTION_MAX_OFFSETS 1024
 
 #define MINIB_WRITE_MAGIC 'w'
 #define MINIB_READ_MAGIC 'r'

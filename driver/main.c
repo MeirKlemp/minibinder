@@ -423,11 +423,16 @@ out:
 static int minib_write_transaction(struct minib_thread *thread,
 				   void __user *buf)
 {
-	struct minib_todo *todo;
-	struct minib_transaction_data *t;
+	struct minib_todo *todo = NULL;
+	struct minib_transaction_data *t = NULL;
 	struct minib_proc *target_proc = NULL;
 	struct minib_object *target = NULL;
+	struct minib_object_ref *obj_ref;
+	struct minib_object *obj;
 	void __user *upayload = NULL, *payload = NULL;
+	void __user *uoffsets = NULL;
+	u32 *offsets = NULL;
+	u32 offset, i;
 	kuid_t euid = current_euid();
 	int result = 0;
 
@@ -444,6 +449,16 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
+	if (t->size > MINIB_TRANSACTION_MAX_SIZE) {
+		result = -EINVAL;
+		goto out;
+	}
+
+	if (t->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
+		result = -EINVAL;
+		goto out;
+	}
+
 	// TODO implement handles per proc.
 	if (t->target == 0)
 		minib_ctx_manager_get(&target_proc, &target);
@@ -457,9 +472,52 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	// TODO copy payload into target mmap
 	upayload = u64_to_user_ptr(t->buffer);
+	payload = kmalloc(t->size, GFP_KERNEL);
+	if (!payload) {
+		result = -ENOMEM;
+		goto out_put_target;
+	}
+
+	if (copy_from_user(payload, upayload, t->size)) {
+		result = -EFAULT;
+		goto out_put_target;
+	}
 	t->buffer = 0;
 
-	// TODO handle offsets.
+	uoffsets = u64_to_user_ptr(t->offsets);
+	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
+	if (!payload) {
+		result = -ENOMEM;
+		goto out_put_target;
+	}
+
+	if (copy_from_user(offsets, uoffsets, t->nr_offsets * sizeof(u32))) {
+		result = -EFAULT;
+		goto out_put_target;
+	}
+
+	for (i = 0; i < t->nr_offsets; i++) {
+		offset = offsets[i];
+		if (offset + sizeof(*obj_ref) >= t->size) {
+			result = -EINVAL;
+			goto out_put_target;
+		}
+
+		obj_ref = (struct minib_object_ref *)payload + offset;
+
+		switch (obj_ref->type) {
+		case MINIB_PTR:
+			minib_create_object(&obj, thread->proc, obj_ref->ptr);
+			// TODO create handle for target_proc
+			break;
+		case MINIB_HANDLE:
+			// TODO lookup current proc handle's object.
+			break;
+		default:
+			result = -EINVAL;
+			goto out_put_target;
+		}
+	}
 
 	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
 	t->sender_pid = pid_nr(thread->proc->pid);
