@@ -539,6 +539,9 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 		(void)rbuf;
 	}
 
+	if (copy_to_user(ubuf, &wr, sizeof(wr)))
+		return -EFAULT;
+
 	return 0;
 }
 
