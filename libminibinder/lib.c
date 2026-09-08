@@ -56,10 +56,9 @@ int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out) {
     return 0;
 }
 
-int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *object) {
+int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *obj) {
     struct minib_set_ctx_manager ctx = { .object = {
-                                             .ptr =
-                                                 (__aligned_u64)(uintptr_t)object,
+                                             .ptr = (__aligned_u64)(uintptr_t)obj,
                                          } };
 
     if (ioctl(d->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
@@ -99,6 +98,42 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     }
     // TODO implement read and fill reply
     (void)reply;
+    return 0;
+}
+
+#include <stdio.h>
+int minib_write_object(struct minib_data *data, struct minib_object *obj,
+                       uint32_t offset) {
+    // TODO validate buf size.
+    struct minib_object_ref r = {
+        .ptr = (__aligned_u64)(uintptr_t)obj,
+        .type = MINIB_PTR,
+        .__pad = 0,
+    };
+
+    memcpy(data->buf + offset, &r, sizeof(r));
+    printf("r size = %lu\n", sizeof(r));
+    return 0;
+}
+
+int minib_write_ref(struct minib_data *data, struct minib_ref ref,
+                    uint32_t offset) {
+    // TODO validate buf size.
+    struct minib_object_ref r = {
+        .handle = ref.handle,
+        .type = MINIB_HANDLE,
+        .__pad = 0,
+    };
+
+    memcpy(data->buf + offset, &r, sizeof(r));
+    return 0;
+}
+
+int minib_write_string(struct minib_data *data, const char *str, uint32_t size,
+                       uint32_t offset) {
+    // TODO validate buf size.
+    memcpy(data->buf + offset, &size, sizeof(size));
+    memcpy(data->buf + offset + sizeof(size), str, size);
     return 0;
 }
 

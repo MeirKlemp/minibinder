@@ -58,7 +58,7 @@ static int minib_print_todos(struct seq_file *s, struct minib_proc *p)
 			t = &e->transaction;
 			seq_printf(
 				s,
-				"\t\t\ttarget=0x%p code=%u size=%llu sender pid=%u euid=%u\n",
+				"\t\t\ttarget=0x%p code=%u size=%u sender pid=%u euid=%u\n",
 				u64_to_user_ptr(t->target), t->code, t->size,
 				t->sender_pid, t->sender_euid);
 		}

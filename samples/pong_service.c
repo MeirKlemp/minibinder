@@ -1,0 +1,90 @@
+#include <minibinder.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <errno.h>
+
+static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
+    printf("transaction with code %u from (%u,%u)\n", t->code, t->sender_pid,
+           t->sender_euid);
+
+    size_t reply_size = t->data.size;
+    void *reply_buf = malloc(reply_size);
+    if (!reply_buf)
+        return false;
+
+    memcpy(reply_buf, t->data.buf, reply_size);
+    reply->buf = reply_buf;
+    reply->size = t->data.size;
+    reply->offsets = NULL;
+    reply->nr_offsets = 0;
+    reply->release = minib_data_release;
+    return true;
+}
+
+int main(void) {
+    struct minib_driver d;
+    struct minib_data data;
+    struct minib_object obj = { .on_transact = on_transact };
+    uint32_t offsets[1];
+    void *buf = NULL;
+    int err;
+
+    if ((err = minib_open(&d))) {
+        fprintf(stderr, "minib_open: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    buf = malloc(24);
+    if (!buf) {
+        fprintf(stderr, "malloc: %s\n", minib_strerror(errno));
+        return 1;
+    }
+
+    data.buf = buf;
+    data.size = 24;
+    data.offsets = offsets;
+    data.nr_offsets = 1;
+    data.release = minib_data_release;
+
+    // service name
+    err = minib_write_string(&data, "pong", 4, 0);
+    if (err) {
+        fprintf(stderr, "minib_write_object: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    // service object
+    offsets[0] = 8;
+    err = minib_write_object(&data, &obj, 8);
+    if (err) {
+        fprintf(stderr, "minib_write_object: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    struct minib_transaction t = {
+        .code = 0,
+        .data = data,
+        .flags = 0,
+    };
+
+    printf("pong: size = %lu\n", t.data.size);
+
+    struct minib_data reply;
+
+    // sign service in service manager
+    if ((err = minib_transact(&d, minib_ctx_manager_ref, &t, &reply))) {
+        fprintf(stderr, "minib_transact: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    // wait for a key press
+    getchar();
+
+    minib_close(&d);
+
+    return 0;
+}

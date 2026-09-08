@@ -482,14 +482,14 @@ static int minib_write_transaction(struct minib_thread *thread,
 		result = -EFAULT;
 		goto out_put_target;
 	}
-	t->buffer = 0;
 
 	uoffsets = u64_to_user_ptr(t->offsets);
 	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
-	if (!payload) {
+	if (!offsets) {
 		result = -ENOMEM;
 		goto out_put_target;
 	}
+	t->buffer = 0;
 
 	if (copy_from_user(offsets, uoffsets, t->nr_offsets * sizeof(u32))) {
 		result = -EFAULT;
@@ -498,16 +498,19 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	for (i = 0; i < t->nr_offsets; i++) {
 		offset = offsets[i];
-		if (offset + sizeof(*obj_ref) >= t->size) {
+		if (offset + sizeof(*obj_ref) > t->size) {
 			result = -EINVAL;
 			goto out_put_target;
 		}
 
-		obj_ref = (struct minib_object_ref *)payload + offset;
+		obj_ref = (struct minib_object_ref *)(payload + offset);
 
 		switch (obj_ref->type) {
 		case MINIB_PTR:
-			minib_create_object(&obj, thread->proc, obj_ref->ptr);
+			result = minib_create_object(&obj, thread->proc,
+						     obj_ref->ptr);
+			if (!result)
+				goto out_put_target;
 			// TODO create handle for target_proc
 			break;
 		case MINIB_HANDLE:
@@ -541,6 +544,7 @@ out_put_target:
 	minib_put_proc(target_proc);
 out:
 	kfree(payload);
+	kfree(offsets);
 	kfree(todo);
 	return result;
 }

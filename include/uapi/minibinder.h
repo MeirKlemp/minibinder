@@ -77,7 +77,7 @@ struct minib_transaction_data {
 	__u32 sender_euid;
 };
 
-#define MINIB_TRANSACTION_MAX_SIZE (1UL < 20)
+#define MINIB_TRANSACTION_MAX_SIZE (1UL << 20)
 #define MINIB_TRANSACTION_MAX_OFFSETS 1024
 
 #define MINIB_WRITE_MAGIC 'w'

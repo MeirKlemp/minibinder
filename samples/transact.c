@@ -46,7 +46,7 @@ int main(int argc, const char **argv) {
         .data =
             (struct minib_data){
                 .buf = (void *)message,
-                .size = 0,
+                .size = strlen(message),
                 .offsets = NULL,
                 .nr_offsets = 0,
                 .release = NULL,

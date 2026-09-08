@@ -21,7 +21,7 @@ struct minib_driver {
 struct minib_data {
     void *buf;
     size_t size;
-    uintptr_t *offsets;
+    uint32_t *offsets;
     size_t nr_offsets;
     void (*release)(struct minib_data *d);
 };
@@ -71,6 +71,15 @@ MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
 
 MINIB_API int minib_transact(struct minib_driver *d, struct minib_ref ref,
                              struct minib_transaction *t, struct minib_data *reply);
+
+MINIB_API int minib_write_object(struct minib_data *data, struct minib_object *obj,
+                                 uint32_t offset);
+
+MINIB_API int minib_write_ref(struct minib_data *data, struct minib_ref ref,
+                              uint32_t offset);
+
+MINIB_API int minib_write_string(struct minib_data *data, const char *str,
+                                 uint32_t size, uint32_t offset);
 
 #define MINIB_ERR_BASE 6000
 enum {
