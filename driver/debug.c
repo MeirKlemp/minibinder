@@ -46,6 +46,34 @@ static int minib_print_objects(struct seq_file *s, struct minib_proc *p)
 	return 0;
 }
 
+static int minib_print_handles(struct seq_file *s, struct minib_proc *p,
+			       struct minib_object *ctx_manager_obj)
+{
+	struct rb_node *node;
+	struct minib_u64_node *e;
+	struct minib_handle *h;
+
+	seq_puts(s, "\t\thandles:\n");
+
+	if (ctx_manager_obj != NULL) {
+		seq_printf(s, "\t\t\t0: pid=%u object=0x%p\n",
+			   pid_nr(ctx_manager_obj->proc->pid),
+			   ctx_manager_obj->ptr);
+	}
+
+	scoped_guard(mutex, &p->objects_mutex)
+	{
+		for (node = rb_first(&p->handles); node; node = rb_next(node)) {
+			e = rb_entry(node, struct minib_u64_node, rb);
+			h = container_of(e, struct minib_handle, node);
+
+			seq_printf(s, "\t\t\t%llu: pid=%u object=0x%p\n", h->nr,
+				   pid_nr(h->ref->proc->pid), h->ref->ptr);
+		}
+	}
+	return 0;
+}
+
 static int minib_print_todos(struct seq_file *s, struct minib_proc *p)
 {
 	struct minib_todo *e;
@@ -99,6 +127,7 @@ static int minib_print_procs(struct seq_file *s)
 
 			minib_print_threads(s, p);
 			minib_print_objects(s, p);
+			minib_print_handles(s, p, ctx_manager_obj);
 			minib_print_todos(s, p);
 		}
 	}

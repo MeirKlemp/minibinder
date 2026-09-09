@@ -66,6 +66,15 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
+static void minib_free_handle(struct minib_handle *h)
+{
+	if (!h)
+		return;
+	if (h->ref)
+		minib_put_object(h->ref);
+	kfree(h);
+}
+
 static void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root *tree = &proc->rb_threads;
@@ -82,6 +91,7 @@ static void minib_clear_threads(struct minib_proc *proc)
 
 static void minib_clear_objects(struct minib_proc *proc)
 {
+	// TODO Clear handles referencing this object.
 	struct rb_root *tree = &proc->objects;
 	struct minib_u64_node *node, *tmp;
 	struct minib_object *obj;
@@ -89,6 +99,20 @@ static void minib_clear_objects(struct minib_proc *proc)
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		obj = container_of(node, struct minib_object, node);
 		minib_put_object(obj);
+	}
+
+	*tree = RB_ROOT;
+}
+
+static void minib_clear_handles(struct minib_proc *proc)
+{
+	struct rb_root *tree = &proc->handles;
+	struct minib_u64_node *node, *tmp;
+	struct minib_handle *h;
+
+	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
+		h = container_of(node, struct minib_handle, node);
+		minib_free_handle(h);
 	}
 
 	*tree = RB_ROOT;
@@ -110,6 +134,7 @@ static void minib_release_proc(struct kref *ref)
 		container_of(ref, struct minib_proc, refcount);
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
+	minib_clear_handles(proc);
 	minib_clear_todos(proc);
 	put_pid(proc->pid);
 	kfree(proc);
@@ -338,6 +363,7 @@ static int minib_create_object(struct minib_object **obj,
 	}
 
 	o->ptr = p;
+	o->proc = proc;
 	minib_u64_node_init(&o->node, ptr);
 	kref_init(&o->refcount);
 
@@ -346,6 +372,80 @@ static int minib_create_object(struct minib_object **obj,
 out_set_obj:
 	kref_get(&o->refcount);
 	*obj = o;
+out:
+	return result;
+}
+
+static void minib_insert_handle(struct rb_root *tree, struct minib_handle *h)
+{
+	struct minib_handle *old_h;
+	struct minib_u64_node *old;
+
+	if (minib_u64_insert(tree, &h->node, &old)) {
+		// Stale minib_handle, take its spot and free it.
+		old_h = container_of(old, struct minib_handle, node);
+		minib_u64_replace(tree, old, &h->node);
+		minib_free_handle(old_h);
+	}
+}
+
+static struct minib_handle *minib_find_handle(struct rb_root *tree, u64 nr)
+{
+	struct minib_u64_node *found = minib_u64_find(tree, nr);
+
+	if (!found)
+		return NULL;
+	return container_of(found, struct minib_handle, node);
+}
+
+static struct minib_handle *
+minib_find_handle_of_object(struct rb_root *tree, struct minib_object *obj)
+{
+	struct rb_node *node;
+	struct minib_u64_node *e;
+	struct minib_handle *h;
+
+	for (node = rb_first(tree); node; node = rb_next(node)) {
+		e = rb_entry(node, struct minib_u64_node, rb);
+		h = container_of(e, struct minib_handle, node);
+
+		if (h->ref == obj)
+			return h;
+	}
+
+	return NULL;
+}
+
+static int minib_create_handle(struct minib_handle **handle,
+			       struct minib_proc *proc,
+			       struct minib_object *obj)
+{
+	struct minib_handle *h = NULL;
+	int result = 0;
+
+	if (proc == obj->proc)
+		return -EINVAL;
+
+	guard(mutex)(&proc->handles_mutex);
+
+	h = minib_find_handle_of_object(&proc->objects, obj);
+	if (h)
+		goto out_set_handle;
+
+	h = kzalloc_obj(struct minib_handle, GFP_KERNEL);
+	if (!h) {
+		result = -ENOMEM;
+		goto out;
+	}
+
+	h->nr = proc->next_handle++;
+	h->ref = minib_get_object(obj);
+	minib_u64_node_init(&h->node, h->nr);
+
+	minib_insert_handle(&proc->handles, h);
+
+out_set_handle:
+	*handle = h;
 out:
 	return result;
 }
@@ -420,19 +520,91 @@ out:
 	return result;
 }
 
+static int minib_translate_transaction(struct minib_thread *thread,
+				       struct minib_object *target,
+				       struct minib_transaction_data *t,
+				       void *payload)
+{
+	// TODO use transaction_data payload after it's properly in mmap.
+	struct minib_proc *proc = thread->proc;
+	struct minib_object_ref *obj_ref = NULL;
+	struct minib_handle *handle = NULL;
+	struct minib_object *obj = NULL;
+	void __user *uoffsets = NULL;
+	u32 *offsets = NULL;
+	u32 offset = 0, i = 0;
+	int result = 0;
+
+	uoffsets = u64_to_user_ptr(t->offsets);
+	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
+	if (!offsets) {
+		result = -ENOMEM;
+		goto out;
+	}
+
+	if (copy_from_user(offsets, uoffsets, t->nr_offsets * sizeof(u32))) {
+		result = -EFAULT;
+		goto out;
+	}
+
+	for (i = 0; i < t->nr_offsets; i++) {
+		offset = offsets[i];
+		if (offset + sizeof(*obj_ref) > t->size) {
+			result = -EINVAL;
+			goto out;
+		}
+
+		obj_ref = (struct minib_object_ref *)(payload + offset);
+
+		switch (obj_ref->type) {
+		case MINIB_PTR: {
+			result = minib_create_object(&obj, thread->proc,
+						     obj_ref->ptr);
+			if (!result)
+				goto out;
+			result =
+				minib_create_handle(&handle, target->proc, obj);
+			if (!result)
+				goto out;
+			obj_ref->handle = handle->nr;
+			break;
+		}
+		case MINIB_HANDLE: {
+			scoped_guard(mutex, &proc->handles_mutex)
+				handle = minib_find_handle(&proc->handles,
+							   obj_ref->handle);
+			if (!handle) {
+				result = -EINVAL;
+				goto out;
+			}
+			result = minib_create_handle(&handle, target->proc,
+						     handle->ref);
+			if (!result)
+				goto out;
+			obj_ref->handle = handle->nr;
+			break;
+		}
+		default:
+			result = -EINVAL;
+			goto out;
+		}
+	}
+
+out:
+	kfree(offsets);
+	return result;
+}
+
 static int minib_write_transaction(struct minib_thread *thread,
 				   void __user *buf)
 {
 	struct minib_todo *todo = NULL;
 	struct minib_transaction_data *t = NULL;
+	struct minib_proc *proc = thread->proc;
 	struct minib_proc *target_proc = NULL;
 	struct minib_object *target = NULL;
-	struct minib_object_ref *obj_ref;
-	struct minib_object *obj;
+	struct minib_handle *handle = NULL;
 	void __user *upayload = NULL, *payload = NULL;
-	void __user *uoffsets = NULL;
-	u32 *offsets = NULL;
-	u32 offset, i;
 	kuid_t euid = current_euid();
 	int result = 0;
 
@@ -459,9 +631,22 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	// TODO implement handles per proc.
 	if (t->target == 0)
 		minib_ctx_manager_get(&target_proc, &target);
+	else {
+		scoped_guard(mutex, &proc->handles_mutex)
+		{
+			handle = minib_find_handle(&proc->handles, t->target);
+			if (!handle) {
+				result = -EINVAL;
+				goto out;
+			}
+			target = minib_get_object(handle->ref);
+			target_proc = minib_get_proc(target->proc);
+		}
+
+		// TODO search in proc objects if target is not a handle.
+	}
 
 	if (!target_proc) {
 		result = -EINVAL;
@@ -482,45 +667,11 @@ static int minib_write_transaction(struct minib_thread *thread,
 		result = -EFAULT;
 		goto out_put_target;
 	}
-
-	uoffsets = u64_to_user_ptr(t->offsets);
-	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
-	if (!offsets) {
-		result = -ENOMEM;
-		goto out_put_target;
-	}
 	t->buffer = 0;
 
-	if (copy_from_user(offsets, uoffsets, t->nr_offsets * sizeof(u32))) {
-		result = -EFAULT;
+	result = minib_translate_transaction(thread, target, t, payload);
+	if (result)
 		goto out_put_target;
-	}
-
-	for (i = 0; i < t->nr_offsets; i++) {
-		offset = offsets[i];
-		if (offset + sizeof(*obj_ref) > t->size) {
-			result = -EINVAL;
-			goto out_put_target;
-		}
-
-		obj_ref = (struct minib_object_ref *)(payload + offset);
-
-		switch (obj_ref->type) {
-		case MINIB_PTR:
-			result = minib_create_object(&obj, thread->proc,
-						     obj_ref->ptr);
-			if (!result)
-				goto out_put_target;
-			// TODO create handle for target_proc
-			break;
-		case MINIB_HANDLE:
-			// TODO lookup current proc handle's object.
-			break;
-		default:
-			result = -EINVAL;
-			goto out_put_target;
-		}
-	}
 
 	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
 	t->sender_pid = pid_nr(thread->proc->pid);
@@ -536,7 +687,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 		target_proc->nr_todos += 1;
 	}
 
-	payload = NULL;
 	todo = NULL;
 
 out_put_target:
@@ -544,7 +694,6 @@ out_put_target:
 	minib_put_proc(target_proc);
 out:
 	kfree(payload);
-	kfree(offsets);
 	kfree(todo);
 	return result;
 }
@@ -639,6 +788,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	proc->objects = RB_ROOT;
 	mutex_init(&proc->handles_mutex);
 	proc->handles = RB_ROOT;
+	proc->next_handle = 1;
 
 	minib_insert_proc(&minib_context.procs, proc);
 	minib_get_proc(proc);

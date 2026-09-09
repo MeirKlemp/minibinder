@@ -41,6 +41,7 @@ struct minib_proc {
 
 	struct mutex handles_mutex;
 	struct rb_root handles;
+	u64 next_handle;
 };
 
 struct minib_thread {
@@ -57,6 +58,7 @@ struct minib_todo {
 
 struct minib_object {
 	void __user *ptr;
+	struct minib_proc *proc;
 	struct minib_u64_node node;
 	struct kref refcount;
 };
@@ -65,11 +67,11 @@ struct minib_handle {
 	u64 nr;
 	struct minib_u64_node node;
 	struct minib_object *ref;
-	struct mutex mutex;
 };
 
 struct minib_ctx_manager {
 	struct minib_object *obj;
+	// TODO remove proc, because obj already references it.
 	struct minib_proc *proc;
 	struct mutex mutex;
 };
