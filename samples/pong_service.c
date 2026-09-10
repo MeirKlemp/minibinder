@@ -71,8 +71,6 @@ int main(void) {
         .flags = 0,
     };
 
-    printf("pong: size = %lu\n", t.data.size);
-
     struct minib_data reply;
 
     // sign service in service manager

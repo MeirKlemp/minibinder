@@ -101,7 +101,6 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     return 0;
 }
 
-#include <stdio.h>
 int minib_write_object(struct minib_data *data, struct minib_object *obj,
                        uint32_t offset) {
     // TODO validate buf size.
@@ -112,7 +111,6 @@ int minib_write_object(struct minib_data *data, struct minib_object *obj,
     };
 
     memcpy(data->buf + offset, &r, sizeof(r));
-    printf("r size = %lu\n", sizeof(r));
     return 0;
 }
 
