@@ -560,11 +560,11 @@ static int minib_translate_transaction(struct minib_thread *thread,
 		case MINIB_PTR: {
 			result = minib_create_object(&obj, thread->proc,
 						     obj_ref->ptr);
-			if (!result)
+			if (result)
 				goto out;
 			result =
 				minib_create_handle(&handle, target->proc, obj);
-			if (!result)
+			if (result)
 				goto out;
 			obj_ref->handle = handle->nr;
 			break;
@@ -579,7 +579,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			}
 			result = minib_create_handle(&handle, target->proc,
 						     handle->ref);
-			if (!result)
+			if (result)
 				goto out;
 			obj_ref->handle = handle->nr;
 			break;
