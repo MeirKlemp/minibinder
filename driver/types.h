@@ -66,13 +66,11 @@ struct minib_object {
 struct minib_handle {
 	u64 nr;
 	struct minib_u64_node node;
-	struct minib_object *ref;
+	struct minib_object *ref; // strong references object and its proc.
 };
 
 struct minib_ctx_manager {
-	struct minib_object *obj;
-	// TODO remove proc, because obj already references it.
-	struct minib_proc *proc;
+	struct minib_object *obj; // strong references object and its proc.
 	struct mutex mutex;
 };
 
@@ -94,6 +92,7 @@ bool minib_proc_is_alive(struct minib_proc *proc);
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);
 
-void minib_ctx_manager_get(struct minib_proc **proc, struct minib_object **obj);
+// the caller should put the object.
+void minib_ctx_manager_get(struct minib_object **obj);
 
 #endif

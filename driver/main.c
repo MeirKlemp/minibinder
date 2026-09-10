@@ -33,7 +33,6 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 struct minib_context minib_context = {
 	.ctx_manager = {
 		.obj = NULL,
-		.proc = NULL,
 		.mutex = __MUTEX_INITIALIZER(minib_context.ctx_manager.mutex),
 	},
 	.procs_mutex = __MUTEX_INITIALIZER(minib_context.procs_mutex),
@@ -68,11 +67,10 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 
 static void minib_free_handle(struct minib_handle *h)
 {
-	if (!h)
-		return;
-	if (h->ref)
+	if (h) {
 		minib_put_object(h->ref);
-	kfree(h);
+		kfree(h);
+	}
 }
 
 static void minib_clear_threads(struct minib_proc *proc)
@@ -158,31 +156,24 @@ bool minib_proc_is_alive(struct minib_proc *proc)
 	return atomic_read(&proc->is_alive);
 }
 
-void minib_ctx_manager_get(struct minib_proc **proc, struct minib_object **obj)
+void minib_ctx_manager_get(struct minib_object **obj)
 {
-	struct minib_proc *release_proc = NULL;
 	struct minib_object *release_obj = NULL;
-	*proc = NULL;
 	*obj = NULL;
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		struct minib_proc *ctx_proc = minib_context.ctx_manager.proc;
+		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
 
-		if (ctx_proc) {
-			if (minib_proc_is_alive(ctx_proc)) {
-				*proc = minib_get_proc(ctx_proc);
-				*obj = minib_get_object(
-					minib_context.ctx_manager.obj);
+		if (ctx_obj) {
+			if (minib_proc_is_alive(ctx_obj->proc)) {
+				*obj = minib_get_object(ctx_obj);
 			} else {
-				release_proc = ctx_proc;
-				release_obj = minib_context.ctx_manager.obj;
-				minib_context.ctx_manager.proc = NULL;
+				release_obj = ctx_obj;
 				minib_context.ctx_manager.obj = NULL;
 			}
 		}
 	}
 	minib_put_object(release_obj);
-	minib_put_proc(release_proc);
 }
 
 static void minib_insert_proc(struct rb_root *tree, struct minib_proc *proc)
@@ -200,20 +191,16 @@ static void minib_insert_proc(struct rb_root *tree, struct minib_proc *proc)
 
 static void minib_erase_proc_from_context(struct minib_proc *proc)
 {
-	struct minib_proc *ctx_manager_proc = NULL;
 	struct minib_object *ctx_manager_obj = NULL;
 
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		if (proc == minib_context.ctx_manager.proc) {
-			ctx_manager_proc = proc;
+		if (proc == minib_context.ctx_manager.obj->proc) {
 			ctx_manager_obj = minib_context.ctx_manager.obj;
-			minib_context.ctx_manager.proc = NULL;
 			minib_context.ctx_manager.obj = NULL;
 		}
 	}
 	minib_put_object(ctx_manager_obj);
-	minib_put_proc(ctx_manager_proc);
 
 	scoped_guard(mutex, &minib_context.procs_mutex)
 	{
@@ -305,14 +292,18 @@ static void minib_release_object(struct kref *ref)
 
 void minib_put_object(struct minib_object *obj)
 {
-	if (obj)
+	if (obj) {
 		kref_put(&obj->refcount, minib_release_object);
+		minib_put_proc(obj->proc);
+	}
 }
 
 struct minib_object *minib_get_object(struct minib_object *obj)
 {
-	if (obj)
+	if (obj) {
 		kref_get(&obj->refcount);
+		minib_get_proc(obj->proc);
+	}
 	return obj;
 }
 
@@ -370,8 +361,7 @@ static int minib_create_object(struct minib_object **obj,
 	minib_insert_object(&proc->objects, o);
 
 out_set_obj:
-	kref_get(&o->refcount);
-	*obj = o;
+	*obj = minib_get_object(o);
 out:
 	return result;
 }
@@ -476,7 +466,6 @@ static int minib_ping(void __user *ubuf)
 static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 {
 	struct minib_set_ctx_manager ctx;
-	struct minib_proc *release_proc = NULL;
 	struct minib_object *release_obj = NULL;
 	int result = 0;
 
@@ -494,28 +483,24 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 	}
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		struct minib_proc *ctx_proc = minib_context.ctx_manager.proc;
+		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
 
-		if (ctx_proc) {
-			if (minib_proc_is_alive(ctx_proc)) {
+		if (ctx_obj) {
+			if (minib_proc_is_alive(ctx_obj->proc)) {
 				result = -EBUSY;
 				goto out;
 			}
-			release_proc = ctx_proc;
 			release_obj = minib_context.ctx_manager.obj;
-			minib_context.ctx_manager.proc = NULL;
 			minib_context.ctx_manager.obj = NULL;
 		}
 		result = minib_create_object(&minib_context.ctx_manager.obj,
 					     proc, ctx.object.ptr);
 		if (result)
 			goto out_put_release;
-		minib_context.ctx_manager.proc = minib_get_proc(proc);
 	}
 
 out_put_release:
 	minib_put_object(release_obj);
-	minib_put_proc(release_proc);
 out:
 	return result;
 }
@@ -601,7 +586,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_todo *todo = NULL;
 	struct minib_transaction_data *t = NULL;
 	struct minib_proc *proc = thread->proc;
-	struct minib_proc *target_proc = NULL;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
 	void __user *upayload = NULL, *payload = NULL;
@@ -632,7 +616,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	}
 
 	if (t->target == 0)
-		minib_ctx_manager_get(&target_proc, &target);
+		minib_ctx_manager_get(&target);
 	else {
 		scoped_guard(mutex, &proc->handles_mutex)
 		{
@@ -641,14 +625,16 @@ static int minib_write_transaction(struct minib_thread *thread,
 				result = -EINVAL;
 				goto out;
 			}
-			target = minib_get_object(handle->ref);
-			target_proc = minib_get_proc(target->proc);
+			if (minib_proc_is_alive(handle->ref->proc))
+				target = minib_get_object(handle->ref);
+
+			// TODO clean handle if its ref is dead.
 		}
 
 		// TODO search in proc objects if target is not a handle.
 	}
 
-	if (!target_proc) {
+	if (!target) {
 		result = -EINVAL;
 		goto out;
 	}
@@ -676,22 +662,21 @@ static int minib_write_transaction(struct minib_thread *thread,
 	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
 	t->sender_pid = pid_nr(thread->proc->pid);
 
-	scoped_guard(mutex, &target_proc->todos_mutex)
+	scoped_guard(mutex, &target->proc->todos_mutex)
 	{
-		if (target_proc->nr_todos >= MINIB_MAX_TODOS) {
+		if (target->proc->nr_todos >= MINIB_MAX_TODOS) {
 			result = -EBUSY;
 			goto out_put_target;
 		}
 
-		list_add_tail(&todo->node, &target_proc->todos);
-		target_proc->nr_todos += 1;
+		list_add_tail(&todo->node, &target->proc->todos);
+		target->proc->nr_todos += 1;
 	}
 
 	todo = NULL;
 
 out_put_target:
 	minib_put_object(target);
-	minib_put_proc(target_proc);
 out:
 	kfree(payload);
 	kfree(todo);
@@ -888,13 +873,12 @@ static void __exit minib_exit(void)
 
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		release_proc = minib_context.ctx_manager.proc;
+		release_proc = minib_context.ctx_manager.obj->proc;
 		release_obj = minib_context.ctx_manager.obj;
-		minib_context.ctx_manager.proc = NULL;
 		minib_context.ctx_manager.obj = NULL;
 	}
-	minib_put_proc(release_proc);
 	minib_put_object(release_obj);
+	minib_put_proc(release_proc);
 }
 
 module_init(minib_init);
