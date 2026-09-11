@@ -434,7 +434,7 @@ minib_find_handle_of_object(struct rb_root *tree_by_obj,
 			    struct minib_object *obj)
 {
 	struct minib_u64_node *found =
-		minib_u64_find(tree_by_obj, (u64)(intptr_t)obj->ptr);
+		minib_u64_find(tree_by_obj, (u64)(intptr_t)obj);
 
 	if (!found)
 		return NULL;
@@ -469,7 +469,7 @@ static int minib_create_handle(struct minib_handle **handle,
 	h->nr = proc->next_handle++;
 	h->ref = minib_get_object(obj);
 	minib_u64_node_init(&h->node_by_nr, h->nr);
-	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj->ptr);
+	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
 
 	minib_insert_handle(&proc->handles_by_nr, &proc->handles_by_obj, h);
 
@@ -592,8 +592,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 						     obj_ref->ptr);
 			if (result)
 				goto out;
-			result =
-				minib_create_handle(&handle, target->proc, obj);
+			result = minib_create_handle(&handle, target_proc, obj);
 			if (result)
 				goto out;
 			obj_ref->handle = handle->nr;
@@ -607,7 +606,8 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				result = -EINVAL;
 				goto out;
 			}
-			result = minib_create_handle(&handle, target->proc,
+			// TODO give ptr when the handle refs target object
+			result = minib_create_handle(&handle, target_proc,
 						     handle->ref);
 			if (result)
 				goto out;
@@ -717,13 +717,13 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	scoped_guard(mutex, &target_proc->todos_mutex)
 	{
-		if (target->proc->nr_todos >= MINIB_MAX_TODOS) {
+		if (target_proc->nr_todos >= MINIB_MAX_TODOS) {
 			result = -EBUSY;
 			goto out_put_target;
 		}
 
-		list_add_tail(&todo->node, &target->proc->todos);
-		target->proc->nr_todos += 1;
+		list_add_tail(&todo->node, &target_proc->todos);
+		target_proc->nr_todos += 1;
 	}
 
 	todo = NULL;
