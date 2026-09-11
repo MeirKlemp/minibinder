@@ -69,9 +69,10 @@ static int minib_print_handles(struct seq_file *s, struct minib_proc *p,
 
 	scoped_guard(mutex, &p->handles_mutex)
 	{
-		for (node = rb_first(&p->handles); node; node = rb_next(node)) {
+		for (node = rb_first(&p->handles_by_nr); node;
+		     node = rb_next(node)) {
 			e = rb_entry(node, struct minib_u64_node, rb);
-			h = container_of(e, struct minib_handle, node);
+			h = container_of(e, struct minib_handle, node_by_nr);
 
 			obj_proc = minib_object_try_get_proc(h->ref);
 			if (obj_proc)

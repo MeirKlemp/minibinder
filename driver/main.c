@@ -107,16 +107,17 @@ static void minib_clear_objects(struct minib_proc *proc)
 
 static void minib_clear_handles(struct minib_proc *proc)
 {
-	struct rb_root *tree = &proc->handles;
+	struct rb_root *tree = &proc->handles_by_nr;
 	struct minib_u64_node *node, *tmp;
 	struct minib_handle *h;
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
-		h = container_of(node, struct minib_handle, node);
+		h = container_of(node, struct minib_handle, node_by_nr);
 		minib_free_handle(h);
 	}
 
-	*tree = RB_ROOT;
+	proc->handles_by_nr = RB_ROOT;
+	proc->handles_by_obj = RB_ROOT;
 }
 
 static void minib_clear_todos(struct minib_proc *proc)
@@ -403,44 +404,41 @@ struct minib_proc *minib_object_try_get_proc(struct minib_object *obj)
 	return obj->proc;
 }
 
-static void minib_insert_handle(struct rb_root *tree, struct minib_handle *h)
+static int minib_insert_handle(struct rb_root *tree_by_nr,
+			       struct rb_root *tree_by_obj,
+			       struct minib_handle *h)
 {
-	struct minib_handle *old_h;
-	struct minib_u64_node *old;
-
-	if (minib_u64_insert(tree, &h->node, &old)) {
-		// Stale minib_handle, take its spot and free it.
-		old_h = container_of(old, struct minib_handle, node);
-		minib_u64_replace(tree, old, &h->node);
-		minib_free_handle(old_h);
+	if (minib_u64_insert(tree_by_obj, &h->node_by_obj, NULL))
+		// handle with the same object already exists.
+		return -EINVAL;
+	if (minib_u64_insert(tree_by_nr, &h->node_by_nr, NULL)) {
+		// handle with the same number already exists.
+		minib_u64_erase(tree_by_obj, &h->node_by_obj);
+		return -EINVAL;
 	}
+	return 0;
 }
 
-static struct minib_handle *minib_find_handle(struct rb_root *tree, u64 nr)
+static struct minib_handle *minib_find_handle(struct rb_root *tree_by_nr,
+					      u64 nr)
 {
-	struct minib_u64_node *found = minib_u64_find(tree, nr);
+	struct minib_u64_node *found = minib_u64_find(tree_by_nr, nr);
 
 	if (!found)
 		return NULL;
-	return container_of(found, struct minib_handle, node);
+	return container_of(found, struct minib_handle, node_by_nr);
 }
 
 static struct minib_handle *
-minib_find_handle_of_object(struct rb_root *tree, struct minib_object *obj)
+minib_find_handle_of_object(struct rb_root *tree_by_obj,
+			    struct minib_object *obj)
 {
-	struct rb_node *node;
-	struct minib_u64_node *e;
-	struct minib_handle *h;
+	struct minib_u64_node *found =
+		minib_u64_find(tree_by_obj, (u64)(intptr_t)obj->ptr);
 
-	for (node = rb_first(tree); node; node = rb_next(node)) {
-		e = rb_entry(node, struct minib_u64_node, rb);
-		h = container_of(e, struct minib_handle, node);
-
-		if (h->ref == obj)
-			return h;
-	}
-
-	return NULL;
+	if (!found)
+		return NULL;
+	return container_of(found, struct minib_handle, node_by_obj);
 }
 
 static int minib_create_handle(struct minib_handle **handle,
@@ -470,9 +468,10 @@ static int minib_create_handle(struct minib_handle **handle,
 
 	h->nr = proc->next_handle++;
 	h->ref = minib_get_object(obj);
-	minib_u64_node_init(&h->node, h->nr);
+	minib_u64_node_init(&h->node_by_nr, h->nr);
+	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj->ptr);
 
-	minib_insert_handle(&proc->handles, h);
+	minib_insert_handle(&proc->handles_by_nr, &proc->handles_by_obj, h);
 
 out_set_handle:
 	*handle = h;
@@ -602,7 +601,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 		}
 		case MINIB_HANDLE: {
 			scoped_guard(mutex, &proc->handles_mutex)
-				handle = minib_find_handle(&proc->handles,
+				handle = minib_find_handle(&proc->handles_by_nr,
 							   obj_ref->handle);
 			if (!handle || !minib_object_is_alive(handle->ref)) {
 				result = -EINVAL;
@@ -667,7 +666,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 	else {
 		scoped_guard(mutex, &proc->handles_mutex)
 		{
-			handle = minib_find_handle(&proc->handles, t->target);
+			handle = minib_find_handle(&proc->handles_by_nr,
+						   t->target);
 			if (!handle) {
 				result = -EINVAL;
 				goto out;
@@ -826,7 +826,8 @@ static int minib_open(struct inode *inode, struct file *filp)
 	mutex_init(&proc->objects_mutex);
 	proc->objects = RB_ROOT;
 	mutex_init(&proc->handles_mutex);
-	proc->handles = RB_ROOT;
+	proc->handles_by_nr = RB_ROOT;
+	proc->handles_by_obj = RB_ROOT;
 	proc->next_handle = 1;
 
 	minib_insert_proc(&minib_context.procs, proc);

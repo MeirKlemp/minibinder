@@ -41,7 +41,8 @@ struct minib_proc {
 	struct rb_root objects;
 
 	struct mutex handles_mutex;
-	struct rb_root handles;
+	struct rb_root handles_by_nr;
+	struct rb_root handles_by_obj;
 	u64 next_handle;
 };
 
@@ -68,7 +69,8 @@ struct minib_object {
 // can be used freely while its proc won't get released.
 struct minib_handle {
 	u64 nr;
-	struct minib_u64_node node;
+	struct minib_u64_node node_by_nr;
+	struct minib_u64_node node_by_obj;
 	struct minib_object *ref; // strong references object
 };
 
