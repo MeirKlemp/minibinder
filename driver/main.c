@@ -96,6 +96,7 @@ static void minib_clear_objects(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		obj = container_of(node, struct minib_object, node);
+		scoped_guard(mutex, &obj->proc_mutex) obj->proc = NULL;
 		minib_put_object(obj);
 	}
 
@@ -153,7 +154,7 @@ struct minib_proc *minib_get_proc(struct minib_proc *proc)
 
 bool minib_proc_is_alive(struct minib_proc *proc)
 {
-	return atomic_read(&proc->is_alive);
+	return proc && atomic_read(&proc->is_alive);
 }
 
 void minib_ctx_manager_get(struct minib_object **obj)
@@ -165,7 +166,7 @@ void minib_ctx_manager_get(struct minib_object **obj)
 		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
 
 		if (ctx_obj) {
-			if (minib_proc_is_alive(ctx_obj->proc)) {
+			if (minib_object_is_alive(ctx_obj)) {
 				*obj = minib_get_object(ctx_obj);
 			} else {
 				release_obj = ctx_obj;
@@ -292,18 +293,14 @@ static void minib_release_object(struct kref *ref)
 
 void minib_put_object(struct minib_object *obj)
 {
-	if (obj) {
+	if (obj)
 		kref_put(&obj->refcount, minib_release_object);
-		minib_put_proc(obj->proc);
-	}
 }
 
 struct minib_object *minib_get_object(struct minib_object *obj)
 {
-	if (obj) {
+	if (obj)
 		kref_get(&obj->refcount);
-		minib_get_proc(obj->proc);
-	}
 	return obj;
 }
 
@@ -316,6 +313,7 @@ static void minib_insert_object(struct rb_root *tree, struct minib_object *obj)
 		// Stale minib_object, take its spot and free it.
 		old_obj = container_of(old, struct minib_object, node);
 		minib_u64_replace(tree, old, &obj->node);
+		scoped_guard(mutex, &old_obj->proc_mutex) old_obj->proc = NULL;
 		minib_put_object(old_obj);
 	}
 }
@@ -356,6 +354,7 @@ static int minib_create_object(struct minib_object **obj,
 	o->ptr = p;
 	o->proc = proc;
 	minib_u64_node_init(&o->node, ptr);
+	mutex_init(&o->proc_mutex);
 	kref_init(&o->refcount);
 
 	minib_insert_object(&proc->objects, o);
@@ -364,6 +363,26 @@ out_set_obj:
 	*obj = minib_get_object(o);
 out:
 	return result;
+}
+
+bool minib_object_is_alive(struct minib_object *obj)
+{
+	if (!obj)
+		return false;
+	guard(mutex)(&obj->proc_mutex);
+	return minib_proc_is_alive(obj->proc);
+}
+
+struct minib_proc *minib_object_try_get_proc(struct minib_object *obj)
+{
+	if (!obj)
+		return NULL;
+	guard(mutex)(&obj->proc_mutex);
+	if (!minib_proc_is_alive(obj->proc))
+		return NULL;
+	if (!kref_get_unless_zero(&obj->proc->refcount))
+		return NULL;
+	return obj->proc;
 }
 
 static void minib_insert_handle(struct rb_root *tree, struct minib_handle *h)
@@ -511,7 +530,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				       void *payload)
 {
 	// TODO use transaction_data payload after it's properly in mmap.
-	struct minib_proc *proc = thread->proc;
+	struct minib_proc *target_proc = NULL, *proc = thread->proc;
 	struct minib_object_ref *obj_ref = NULL;
 	struct minib_handle *handle = NULL;
 	struct minib_object *obj = NULL;
@@ -519,6 +538,12 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	u32 *offsets = NULL;
 	u32 offset = 0, i = 0;
 	int result = 0;
+
+	target_proc = minib_object_try_get_proc(target);
+	if (!target_proc) {
+		result = -EINVAL;
+		goto out;
+	}
 
 	uoffsets = u64_to_user_ptr(t->offsets);
 	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
@@ -577,6 +602,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 
 out:
 	kfree(offsets);
+	minib_put_proc(target_proc);
 	return result;
 }
 
@@ -585,7 +611,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 {
 	struct minib_todo *todo = NULL;
 	struct minib_transaction_data *t = NULL;
-	struct minib_proc *proc = thread->proc;
+	struct minib_proc *target_proc = NULL, *proc = thread->proc;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
 	void __user *upayload = NULL, *payload = NULL;
@@ -625,7 +651,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 				result = -EINVAL;
 				goto out;
 			}
-			if (minib_proc_is_alive(handle->ref->proc))
+			if (minib_object_is_alive(handle->ref))
 				target = minib_get_object(handle->ref);
 
 			// TODO clean handle if its ref is dead.
@@ -662,7 +688,13 @@ static int minib_write_transaction(struct minib_thread *thread,
 	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
 	t->sender_pid = pid_nr(thread->proc->pid);
 
-	scoped_guard(mutex, &target->proc->todos_mutex)
+	target_proc = minib_object_try_get_proc(target);
+	if (!target_proc) {
+		result = -EINVAL;
+		goto out_put_target;
+	}
+
+	scoped_guard(mutex, &target_proc->todos_mutex)
 	{
 		if (target->proc->nr_todos >= MINIB_MAX_TODOS) {
 			result = -EBUSY;
@@ -677,6 +709,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 out_put_target:
 	minib_put_object(target);
+	minib_put_proc(target_proc);
 out:
 	kfree(payload);
 	kfree(todo);
@@ -865,7 +898,6 @@ out:
 
 static void __exit minib_exit(void)
 {
-	struct minib_proc *release_proc = NULL;
 	struct minib_object *release_obj = NULL;
 
 	minib_debug_destroy();
@@ -873,12 +905,10 @@ static void __exit minib_exit(void)
 
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		release_proc = minib_context.ctx_manager.obj->proc;
 		release_obj = minib_context.ctx_manager.obj;
 		minib_context.ctx_manager.obj = NULL;
 	}
 	minib_put_object(release_obj);
-	minib_put_proc(release_proc);
 }
 
 module_init(minib_init);

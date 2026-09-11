@@ -17,7 +17,8 @@
  * * never nest locking two minib_context mutexes
  * * never nest locking two minib_proc mutexes
  * * minib_context mutexes before minib_proc mutexes
- * * minib_proc.handles_mutex before minib_handle.mutex
+ * * minib_context and minib_proc mutexes before
+ *   minib_object mutex
  */
 
 #define MINIB_MAX_TODOS 1024
@@ -58,19 +59,21 @@ struct minib_todo {
 
 struct minib_object {
 	void __user *ptr;
-	struct minib_proc *proc;
+	struct mutex proc_mutex;
+	struct minib_proc *proc; // weak reference
 	struct minib_u64_node node;
 	struct kref refcount;
 };
 
+// can be used freely while its proc won't get released.
 struct minib_handle {
 	u64 nr;
 	struct minib_u64_node node;
-	struct minib_object *ref; // strong references object and its proc.
+	struct minib_object *ref; // strong references object
 };
 
 struct minib_ctx_manager {
-	struct minib_object *obj; // strong references object and its proc.
+	struct minib_object *obj; // strong references object
 	struct mutex mutex;
 };
 
@@ -91,6 +94,8 @@ bool minib_proc_is_alive(struct minib_proc *proc);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);
+bool minib_object_is_alive(struct minib_object *obj);
+struct minib_proc *minib_object_try_get_proc(struct minib_object *obj);
 
 // the caller should put the object.
 void minib_ctx_manager_get(struct minib_object **obj);
