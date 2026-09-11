@@ -89,14 +89,16 @@ static void minib_clear_threads(struct minib_proc *proc)
 
 static void minib_clear_objects(struct minib_proc *proc)
 {
-	// TODO Clear handles referencing this object.
 	struct rb_root *tree = &proc->objects;
 	struct minib_u64_node *node, *tmp;
 	struct minib_object *obj;
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		obj = container_of(node, struct minib_object, node);
-		scoped_guard(mutex, &obj->proc_mutex) obj->proc = NULL;
+		scoped_guard(mutex, &obj->proc_mutex)
+		{
+			obj->proc = NULL;
+		}
 		minib_put_object(obj);
 	}
 
@@ -194,11 +196,22 @@ static void minib_erase_proc_from_context(struct minib_proc *proc)
 {
 	struct minib_object *ctx_manager_obj = NULL;
 
+	if (!proc)
+		return;
+
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		if (proc == minib_context.ctx_manager.obj->proc) {
-			ctx_manager_obj = minib_context.ctx_manager.obj;
-			minib_context.ctx_manager.obj = NULL;
+		if (minib_context.ctx_manager.obj) {
+			scoped_guard(mutex,
+				     &minib_context.ctx_manager.obj->proc_mutex)
+			{
+				if (proc ==
+				    minib_context.ctx_manager.obj->proc) {
+					ctx_manager_obj =
+						minib_context.ctx_manager.obj;
+					minib_context.ctx_manager.obj = NULL;
+				}
+			}
 		}
 	}
 	minib_put_object(ctx_manager_obj);
@@ -304,17 +317,15 @@ struct minib_object *minib_get_object(struct minib_object *obj)
 	return obj;
 }
 
-static void minib_insert_object(struct rb_root *tree, struct minib_object *obj)
+static void minib_insert_object(struct rb_root *tree, struct minib_object *obj,
+				struct minib_object **old_obj)
 {
-	struct minib_object *old_obj;
 	struct minib_u64_node *old;
 
 	if (minib_u64_insert(tree, &obj->node, &old)) {
 		// Stale minib_object, take its spot and free it.
-		old_obj = container_of(old, struct minib_object, node);
 		minib_u64_replace(tree, old, &obj->node);
-		scoped_guard(mutex, &old_obj->proc_mutex) old_obj->proc = NULL;
-		minib_put_object(old_obj);
+		*old_obj = container_of(old, struct minib_object, node);
 	}
 }
 
@@ -330,7 +341,7 @@ static struct minib_object *minib_find_object(struct rb_root *tree, u64 ptr)
 static int minib_create_object(struct minib_object **obj,
 			       struct minib_proc *proc, u64 ptr)
 {
-	struct minib_object *o = NULL;
+	struct minib_object *o = NULL, *old = NULL;
 	int result = 0;
 	void __user *p = u64_to_user_ptr(ptr);
 
@@ -357,7 +368,14 @@ static int minib_create_object(struct minib_object **obj,
 	mutex_init(&o->proc_mutex);
 	kref_init(&o->refcount);
 
-	minib_insert_object(&proc->objects, o);
+	minib_insert_object(&proc->objects, o, &old);
+	if (old) {
+		scoped_guard(mutex, &old->proc_mutex)
+		{
+			old->proc = NULL;
+		}
+		minib_put_object(old);
+	}
 
 out_set_obj:
 	*obj = minib_get_object(o);
@@ -432,8 +450,11 @@ static int minib_create_handle(struct minib_handle **handle,
 	struct minib_handle *h = NULL;
 	int result = 0;
 
-	if (proc == obj->proc)
-		return -EINVAL;
+	scoped_guard(mutex, &obj->proc_mutex)
+	{
+		if (!obj->proc || proc == obj->proc)
+			return -EINVAL;
+	}
 
 	guard(mutex)(&proc->handles_mutex);
 
@@ -583,7 +604,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			scoped_guard(mutex, &proc->handles_mutex)
 				handle = minib_find_handle(&proc->handles,
 							   obj_ref->handle);
-			if (!handle) {
+			if (!handle || !minib_object_is_alive(handle->ref)) {
 				result = -EINVAL;
 				goto out;
 			}
