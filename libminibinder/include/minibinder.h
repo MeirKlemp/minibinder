@@ -16,6 +16,7 @@ struct minib_driver {
     int fd;
     uint32_t abi_version;
     uint32_t caps;
+    void *base;
 };
 
 struct minib_data {

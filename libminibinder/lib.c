@@ -1,6 +1,7 @@
 #include <uapi/minibinder.h>
 #include <minibinder.h>
 
+#include <sys/mman.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -10,6 +11,7 @@
 int minib_open_at(struct minib_driver *d, const char *dev) {
     int fd;
     struct minib_get_version v;
+    void *base;
 
     d->fd = -1;
 
@@ -28,15 +30,23 @@ int minib_open_at(struct minib_driver *d, const char *dev) {
         return -MINIB_ERR_ABI_MISMATCH;
     }
 
+    base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (base == MAP_FAILED) {
+        close(fd);
+        return -errno;
+    }
+
     d->fd = fd;
     d->abi_version = v.abi_version;
     d->caps = v.caps;
+    d->base = base;
 
     return 0;
 }
 
 void minib_close(struct minib_driver *d) {
     if (d->fd >= 0) {
+        munmap(d->base, 1024 * 1024);
         close(d->fd);
         d->fd = -1;
     }

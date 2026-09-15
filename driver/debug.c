@@ -5,6 +5,26 @@
 #include "debug.h"
 #include "types.h"
 
+static int minib_print_mmap(struct seq_file *s, struct minib_proc *p)
+{
+	seq_puts(s, "\t\tmemory:\n");
+	scoped_guard(mutex, &p->mmap_mutex)
+	{
+		seq_printf(s, "\t\t\tmmap size: %u\n", p->mmap_size);
+		seq_printf(s, "\t\t\tallocated pages: %u\n",
+			   p->allocated_pages);
+		seq_printf(s, "\t\t\tallocated bytes: %lu\n",
+			   p->allocated_pages * PAGE_SIZE);
+		seq_printf(s, "\t\t\tallocated bytes: %lu\n",
+			   p->allocated_pages * PAGE_SIZE);
+		seq_printf(s, "\t\t\tgen pool size: %lu\n",
+			   gen_pool_size(p->mmap_pool));
+		seq_printf(s, "\t\t\tgen pool avail: %lu\n",
+			   gen_pool_avail(p->mmap_pool));
+	}
+	return 0;
+}
+
 static int minib_print_threads(struct seq_file *s, struct minib_proc *p)
 {
 	struct rb_node *node;
@@ -147,6 +167,7 @@ static int minib_print_procs(struct seq_file *s)
 				seq_puts(s, " ctx");
 			seq_printf(s, " ref=%u\n", kref_read(&p->refcount));
 
+			minib_print_mmap(s, p);
 			minib_print_threads(s, p);
 			minib_print_objects(s, p);
 			minib_print_handles(s, p, ctx_manager_obj);
