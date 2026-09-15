@@ -786,7 +786,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 			goto out_put_target;
 		}
 
-		payload_off = minib_alloc_payload(proc, t->size);
+		payload_off = minib_alloc_payload(target_proc, t->size);
 		if (payload_off < 0) {
 			result = payload_off;
 			goto out_put_target;

@@ -15,8 +15,6 @@ static int minib_print_mmap(struct seq_file *s, struct minib_proc *p)
 			   p->allocated_pages);
 		seq_printf(s, "\t\t\tallocated bytes: %lu\n",
 			   p->allocated_pages * PAGE_SIZE);
-		seq_printf(s, "\t\t\tallocated bytes: %lu\n",
-			   p->allocated_pages * PAGE_SIZE);
 		seq_printf(s, "\t\t\tgen pool size: %lu\n",
 			   gen_pool_size(p->mmap_pool));
 		seq_printf(s, "\t\t\tgen pool avail: %lu\n",
