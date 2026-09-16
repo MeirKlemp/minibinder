@@ -130,6 +130,25 @@ static void minib_clear_todos(struct minib_proc *proc)
 	}
 }
 
+static void minib_clear_mmap(struct minib_proc *proc)
+{
+	struct minib_todo *e;
+	struct minib_transaction_data *t;
+
+	list_for_each_entry(e, &proc->todos, node) {
+		t = &e->transaction;
+		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + t->buffer,
+			      t->size);
+	}
+
+	gen_pool_destroy(proc->mmap_pool);
+
+	for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
+		if (proc->pages[i])
+			__free_page(proc->pages[i]);
+	}
+}
+
 static void minib_release_proc(struct kref *ref)
 {
 	struct minib_proc *proc =
@@ -137,6 +156,7 @@ static void minib_release_proc(struct kref *ref)
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
 	minib_clear_handles(proc);
+	minib_clear_mmap(proc);
 	minib_clear_todos(proc);
 	put_pid(proc->pid);
 	kfree(proc);
@@ -544,35 +564,95 @@ out:
 	return result;
 }
 
-static int minib_translate_transaction(struct minib_thread *thread,
-				       struct minib_object *target,
-				       struct minib_transaction_data *t,
-				       void *payload)
+// callee must lock proc->mmap_mutex.
+static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
+				u32 size)
 {
-	// TODO use transaction_data payload after it's properly in mmap.
-	struct minib_proc *target_proc = NULL, *proc = thread->proc;
+	unsigned long i, last = (off + size - 1) >> PAGE_SHIFT;
+
+	for (i = (off >> PAGE_SHIFT); i <= last; i++) {
+		if (proc->pages[i])
+			break;
+		proc->pages[i] = alloc_page(GFP_HIGHUSER | __GFP_ZERO);
+		if (!proc->pages[i])
+			return -ENOMEM;
+		proc->allocated_pages++;
+	}
+	return 0;
+}
+
+static long minib_alloc_payload(struct minib_proc *proc, u32 size)
+{
+	unsigned long addr, off;
+	long ret;
+
+	guard(mutex)(&proc->mmap_mutex);
+
+	if (!size || size > proc->mmap_size)
+		return -EINVAL;
+
+	addr = gen_pool_alloc(proc->mmap_pool, size);
+	if (!addr) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	off = addr - MINIB_MMAP_POOL_BASE;
+
+	ret = minib_populate_pages(proc, off, size);
+	if (ret)
+		goto undo;
+
+	ret = off;
+	goto out;
+undo:
+	gen_pool_free(proc->mmap_pool, addr, size);
+out:
+	return ret;
+}
+
+static int minib_copy_user_payload(struct minib_proc *target, unsigned long off,
+				   const void __user *src, u32 size)
+{
+	struct page *p;
+	u32 copy_size;
+
+	while (size) {
+		p = target->pages[off >> PAGE_SHIFT];
+		copy_size = min(size, PAGE_SIZE - offset_in_page(off));
+		if (!p)
+			return -EFAULT;
+		if (copy_from_user(page_address(p) + offset_in_page(off), src,
+				   copy_size))
+			return -EFAULT;
+		off += copy_size;
+		src += copy_size;
+		size -= copy_size;
+	}
+	return 0;
+}
+
+static int minib_translate_transaction(struct minib_thread *thread,
+				       struct minib_proc *target,
+				       struct minib_transaction_data *t)
+{
+	struct minib_proc *proc = thread->proc;
 	struct minib_object_ref *obj_ref = NULL;
 	struct minib_handle *handle = NULL;
 	struct minib_object *obj = NULL;
-	void __user *uoffsets = NULL;
+	struct page *page = NULL;
+	void __user *offsets_src = NULL;
 	u32 *offsets = NULL;
 	u32 offset = 0, i = 0;
 	int result = 0;
 
-	target_proc = minib_object_try_get_proc(target);
-	if (!target_proc) {
-		result = -EINVAL;
-		goto out;
-	}
-
-	uoffsets = u64_to_user_ptr(t->offsets);
+	offsets_src = u64_to_user_ptr(t->offsets);
 	offsets = kmalloc_obj(u32, t->nr_offsets, GFP_KERNEL);
 	if (!offsets) {
 		result = -ENOMEM;
 		goto out;
 	}
 
-	if (copy_from_user(offsets, uoffsets, t->nr_offsets * sizeof(u32))) {
+	if (copy_from_user(offsets, offsets_src, t->nr_offsets * sizeof(u32))) {
 		result = -EFAULT;
 		goto out;
 	}
@@ -584,7 +664,10 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			goto out;
 		}
 
-		obj_ref = (struct minib_object_ref *)(payload + offset);
+		offset += t->buffer;
+		page = target->pages[offset >> PAGE_SHIFT];
+		obj_ref = (struct minib_object_ref *)(page_address(page) +
+						      offset_in_page(offset));
 
 		switch (obj_ref->type) {
 		case MINIB_PTR: {
@@ -592,7 +675,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 						     obj_ref->ptr);
 			if (result)
 				goto out;
-			result = minib_create_handle(&handle, target_proc, obj);
+			result = minib_create_handle(&handle, target, obj);
 			if (result)
 				goto out;
 			obj_ref->handle = handle->nr;
@@ -607,7 +690,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				goto out;
 			}
 			// TODO give ptr when the handle refs target object
-			result = minib_create_handle(&handle, target_proc,
+			result = minib_create_handle(&handle, target,
 						     handle->ref);
 			if (result)
 				goto out;
@@ -622,7 +705,6 @@ static int minib_translate_transaction(struct minib_thread *thread,
 
 out:
 	kfree(offsets);
-	minib_put_proc(target_proc);
 	return result;
 }
 
@@ -634,7 +716,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_proc *target_proc = NULL, *proc = thread->proc;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
-	void __user *upayload = NULL, *payload = NULL;
+	void __user *payload_src = NULL;
+	unsigned long payload_off = 0;
 	kuid_t euid = current_euid();
 	int result = 0;
 
@@ -686,34 +769,43 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	t->target = (__u64)(uintptr_t)target->ptr;
-
-	// TODO copy payload into target mmap
-	upayload = u64_to_user_ptr(t->buffer);
-	payload = kmalloc(t->size, GFP_KERNEL);
-	if (!payload) {
-		result = -ENOMEM;
-		goto out_put_target;
-	}
-
-	if (copy_from_user(payload, upayload, t->size)) {
-		result = -EFAULT;
-		goto out_put_target;
-	}
-	t->buffer = 0;
-
-	result = minib_translate_transaction(thread, target, t, payload);
-	if (result)
-		goto out_put_target;
-
-	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
-	t->sender_pid = pid_nr(thread->proc->pid);
-
 	target_proc = minib_object_try_get_proc(target);
 	if (!target_proc) {
 		result = -EINVAL;
 		goto out_put_target;
 	}
+
+	t->target = (__u64)(uintptr_t)target->ptr;
+
+	if (t->size == 0)
+		t->buffer = 0;
+	else {
+		payload_src = u64_to_user_ptr(t->buffer);
+		if (!access_ok(untagged_addr(payload_src), t->size)) {
+			result = -EFAULT;
+			goto out_put_target;
+		}
+
+		payload_off = minib_alloc_payload(target_proc, t->size);
+		if (payload_off < 0) {
+			result = payload_off;
+			goto out_put_target;
+		}
+
+		result = minib_copy_user_payload(target_proc, payload_off,
+						 payload_src, t->size);
+		if (result)
+			goto out_put_target;
+		t->buffer = payload_off;
+
+		result = minib_translate_transaction(thread, target_proc, t);
+		if (result)
+			goto out_put_target;
+	}
+
+	// TODO set these values at target side when it handles the todo.
+	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
+	t->sender_pid = pid_nr(thread->proc->pid);
 
 	scoped_guard(mutex, &target_proc->todos_mutex)
 	{
@@ -732,7 +824,6 @@ out_put_target:
 	minib_put_object(target);
 	minib_put_proc(target_proc);
 out:
-	kfree(payload);
 	kfree(todo);
 	return result;
 }
@@ -829,6 +920,15 @@ static int minib_open(struct inode *inode, struct file *filp)
 	proc->handles_by_nr = RB_ROOT;
 	proc->handles_by_obj = RB_ROOT;
 	proc->next_handle = 1;
+	mutex_init(&proc->mmap_mutex);
+	memset(proc->pages, 0, sizeof(proc->pages));
+	// Creates a pool with objects minimum size of 2^5 = 32 bytes.
+	proc->mmap_pool = gen_pool_create(5, NUMA_NO_NODE);
+	gen_pool_set_algo(proc->mmap_pool, gen_pool_best_fit, NULL);
+	gen_pool_add(proc->mmap_pool, MINIB_MMAP_POOL_BASE, MINIB_MMAP_MAX_SIZE,
+		     NUMA_NO_NODE);
+	proc->mmap_size = 0;
+	proc->allocated_pages = 0;
 
 	minib_insert_proc(&minib_context.procs, proc);
 	minib_get_proc(proc);
@@ -889,6 +989,62 @@ out:
 	return result;
 }
 
+static vm_fault_t minib_fault(struct vm_fault *vmf)
+{
+	struct minib_proc *proc = vmf->vma->vm_private_data;
+	struct page *page = NULL;
+
+	if (vmf->pgoff >= MINIB_MMAP_MAX_PAGES)
+		return VM_FAULT_SIGBUS;
+
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		if (vmf->pgoff > proc->mmap_size >> PAGE_SHIFT)
+			return VM_FAULT_SIGBUS;
+
+		page = proc->pages[vmf->pgoff];
+	}
+
+	if (!page)
+		return VM_FAULT_OOM;
+
+	get_page(page);
+	vmf->page = page;
+	return 0;
+}
+
+static const struct vm_operations_struct minib_vm_ops = {
+	.fault = minib_fault,
+};
+
+static int minib_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+	struct minib_proc *proc = filp->private_data;
+	unsigned long size = vma->vm_end - vma->vm_start;
+
+	if (vma->vm_pgoff)
+		return -EINVAL;
+	if (size > MINIB_MMAP_MAX_SIZE)
+		return -EINVAL;
+
+	if (vma->vm_flags & VM_WRITE)
+		return -EPERM;
+
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		if (proc->mmap_size)
+			return -EINVAL;
+		proc->mmap_size = size;
+	}
+
+	vm_flags_clear(vma, VM_MAYWRITE);
+	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
+
+	vma->vm_ops = &minib_vm_ops;
+	vma->vm_private_data = proc;
+	return 0;
+}
+
 static const struct file_operations minib_fops = {
 	.owner = THIS_MODULE,
 	.open = minib_open,
@@ -896,6 +1052,7 @@ static const struct file_operations minib_fops = {
 	.unlocked_ioctl = minib_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.llseek = noop_llseek,
+	.mmap = minib_mmap,
 	// TODO add flush for cleaning stale threads.
 };
 

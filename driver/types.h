@@ -6,6 +6,8 @@
 #include <linux/pid.h>
 #include <linux/rbtree.h>
 #include <linux/kref.h>
+#include <linux/mm.h>
+#include <linux/genalloc.h>
 
 #include <uapi/minibinder.h>
 
@@ -23,6 +25,10 @@
 
 #define MINIB_MAX_TODOS 1024
 #define MINIB_MAX_OBJECTS 1024
+
+#define MINIB_MMAP_MAX_SIZE (1UL << 20)
+#define MINIB_MMAP_MAX_PAGES (MINIB_MMAP_MAX_SIZE >> PAGE_SHIFT)
+#define MINIB_MMAP_POOL_BASE 0x100000UL
 
 struct minib_proc {
 	struct minib_pid_node node;
@@ -44,6 +50,14 @@ struct minib_proc {
 	struct rb_root handles_by_nr;
 	struct rb_root handles_by_obj;
 	u64 next_handle;
+
+	// locks mmap_size, allocated_pages, pages and pool allocation.
+	// shouldn't lock for writing inside the pages.
+	struct mutex mmap_mutex;
+	struct page *pages[MINIB_MMAP_MAX_PAGES];
+	struct gen_pool *mmap_pool;
+	u32 mmap_size;
+	u32 allocated_pages;
 };
 
 struct minib_thread {
