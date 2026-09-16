@@ -43,8 +43,7 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    // wait for a key press
-    getchar();
+    minib_join_thread_pool(&d);
 
     minib_close(&d);
 

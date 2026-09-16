@@ -111,6 +111,38 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     return 0;
 }
 
+int minib_join_thread_pool(struct minib_driver *d) {
+    uint32_t cmd = MBC_ENTER_LOOPER;
+    struct minib_write_read wr = {
+        .write_size = sizeof(cmd),
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)&cmd,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+int minib_exit_thread_pool(struct minib_driver *d) {
+    uint32_t cmd = MBC_EXIT_LOOPER;
+    struct minib_write_read wr = {
+        .write_size = sizeof(cmd),
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)&cmd,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
 int minib_write_object(struct minib_data *data, struct minib_object *obj,
                        uint32_t offset) {
     // TODO validate buf size.

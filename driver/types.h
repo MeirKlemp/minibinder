@@ -8,6 +8,7 @@
 #include <linux/kref.h>
 #include <linux/mm.h>
 #include <linux/genalloc.h>
+#include <linux/wait.h>
 
 #include <uapi/minibinder.h>
 
@@ -43,6 +44,8 @@ struct minib_proc {
 	struct list_head todos;
 	u32 nr_todos;
 
+	wait_queue_head_t rq;
+
 	struct mutex objects_mutex;
 	struct rb_root objects;
 
@@ -65,6 +68,7 @@ struct minib_thread {
 	struct minib_pid_node node;
 	struct pid *tid;
 	struct kref refcount;
+	bool looper;
 };
 
 struct minib_todo {

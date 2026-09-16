@@ -305,6 +305,7 @@ static int minib_current_thread(struct minib_proc *proc,
 		}
 		t->proc = proc;
 		t->tid = get_pid(tid);
+		t->looper = false;
 		kref_init(&t->refcount);
 		minib_pid_node_init(&t->node, pid_nr(tid));
 		minib_insert_thread(&proc->rb_threads, t);
@@ -818,6 +819,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 		target_proc->nr_todos += 1;
 	}
 
+	wake_up_interruptible(&target_proc->rq);
+
 	todo = NULL;
 
 out_put_target:
@@ -826,6 +829,25 @@ out_put_target:
 out:
 	kfree(todo);
 	return result;
+}
+
+static int minib_enter_looper(struct minib_thread *thread)
+{
+	int result;
+
+	thread->looper = true;
+	result = wait_event_interruptible_exclusive(
+		thread->proc->rq,
+		!minib_proc_is_alive(thread->proc) ||
+			READ_ONCE(thread->proc->nr_todos) > 0);
+	if (!minib_proc_is_alive(thread->proc))
+		return -ENODEV;
+	return result;
+}
+
+static void minib_exit_looper(struct minib_thread *thread)
+{
+	thread->looper = false;
 }
 
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
@@ -861,14 +883,22 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			case MBC_TRANSACTION: {
 				err = minib_write_transaction(
 					thread, wbuf + sizeof(cmd));
-				if (err)
-					return err;
+				break;
+			}
+			case MBC_ENTER_LOOPER: {
+				err = minib_enter_looper(thread);
+				break;
+			}
+			case MBC_EXIT_LOOPER: {
+				minib_exit_looper(thread);
 				break;
 			}
 			default:
 				return -ENOTTY;
 			}
 
+			if (err)
+				return err;
 			wr.write_consumed += sizeof(cmd) + cmd_size;
 		}
 		if (wr.write_consumed != wsize)
@@ -914,6 +944,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	mutex_init(&proc->todos_mutex);
 	INIT_LIST_HEAD(&proc->todos);
 	proc->nr_todos = 0;
+	init_waitqueue_head(&proc->rq);
 	mutex_init(&proc->objects_mutex);
 	proc->objects = RB_ROOT;
 	mutex_init(&proc->handles_mutex);
@@ -946,6 +977,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 
 	filp->private_data = NULL;
 	atomic_set(&proc->is_alive, 0);
+	wake_up_interruptible_all(&proc->rq);
 	minib_erase_proc_from_context(proc);
 	minib_put_proc(proc);
 	return 0;

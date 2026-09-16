@@ -73,6 +73,10 @@ MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
 MINIB_API int minib_transact(struct minib_driver *d, struct minib_ref ref,
                              struct minib_transaction *t, struct minib_data *reply);
 
+MINIB_API int minib_join_thread_pool(struct minib_driver *d);
+
+MINIB_API int minib_exit_thread_pool(struct minib_driver *d);
+
 MINIB_API int minib_write_object(struct minib_data *data, struct minib_object *obj,
                                  uint32_t offset);
 
