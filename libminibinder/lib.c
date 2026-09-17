@@ -41,6 +41,11 @@ int minib_open_at(struct minib_driver *d, const char *dev) {
     d->caps = v.caps;
     d->base = base;
 
+    for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
+        d->threads[i].driver = d;
+        d->threads[i].running = false;
+    }
+
     return 0;
 }
 
@@ -49,6 +54,12 @@ void minib_close(struct minib_driver *d) {
         munmap(d->base, 1024 * 1024);
         close(d->fd);
         d->fd = -1;
+
+        for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
+            // TODO lock thread
+            if (d->threads[i].running)
+                pthread_join(d->threads[i].tid, NULL);
+        }
     }
 }
 
@@ -108,6 +119,24 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     }
     // TODO implement read and fill reply
     (void)reply;
+    return 0;
+}
+
+static void *thread_worker(void *arg) {
+    struct minib_thread *t = arg;
+    minib_join_thread_pool(t->driver);
+    t->running = false;
+    return NULL;
+}
+
+int minib_create_thread_pool(struct minib_driver *d) {
+    int err = 0;
+    for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
+        err =
+            pthread_create(&d->threads[i].tid, NULL, thread_worker, &d->threads[i]);
+        if (err)
+            return -err;
+    }
     return 0;
 }
 

@@ -69,6 +69,7 @@ struct minib_thread {
 	struct pid *tid;
 	struct kref refcount;
 	bool looper;
+	bool parked;
 };
 
 struct minib_todo {

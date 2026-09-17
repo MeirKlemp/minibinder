@@ -37,8 +37,12 @@ static int minib_print_threads(struct seq_file *s, struct minib_proc *p)
 			e = rb_entry(node, struct minib_pid_node, rb);
 			t = container_of(e, struct minib_thread, node);
 
-			seq_printf(s, "\t\t\t%u: ref=%u\n", pid_nr(t->tid),
-				   kref_read(&t->refcount));
+			seq_printf(s, "\t\t\t%u:", pid_nr(t->tid));
+			if (t->looper)
+				seq_puts(s, " looper");
+			if (t->parked)
+				seq_puts(s, " parked");
+			seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
 		}
 	}
 	return 0;

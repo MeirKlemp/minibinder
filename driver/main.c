@@ -836,10 +836,12 @@ static int minib_enter_looper(struct minib_thread *thread)
 	int result;
 
 	thread->looper = true;
+	thread->parked = true;
 	result = wait_event_interruptible_exclusive(
 		thread->proc->rq,
 		!minib_proc_is_alive(thread->proc) ||
 			READ_ONCE(thread->proc->nr_todos) > 0);
+	thread->parked = false;
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
 	return result;

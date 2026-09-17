@@ -43,6 +43,8 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
+    minib_create_thread_pool(&d);
+
     minib_join_thread_pool(&d);
 
     minib_close(&d);
