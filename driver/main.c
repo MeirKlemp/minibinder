@@ -831,11 +831,20 @@ out:
 	return result;
 }
 
-static int minib_enter_looper(struct minib_thread *thread)
+static void minib_enter_looper(struct minib_thread *thread)
+{
+	thread->looper = true;
+}
+
+static void minib_exit_looper(struct minib_thread *thread)
+{
+	thread->looper = false;
+}
+
+static int minib_park(struct minib_thread *thread)
 {
 	int result;
 
-	thread->looper = true;
 	thread->parked = true;
 	result = wait_event_interruptible_exclusive(
 		thread->proc->rq,
@@ -847,17 +856,12 @@ static int minib_enter_looper(struct minib_thread *thread)
 	return result;
 }
 
-static void minib_exit_looper(struct minib_thread *thread)
-{
-	thread->looper = false;
-}
-
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
 	u32 cmd, cmd_size, wsize, rsize;
 	void __user *wbuf, __user *rbuf;
-	int err;
+	int result = 0;
 
 	if (copy_from_user(&wr, ubuf, sizeof(wr)))
 		return -EFAULT;
@@ -883,15 +887,17 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 
 			switch (cmd) {
 			case MBC_TRANSACTION: {
-				err = minib_write_transaction(
+				result = minib_write_transaction(
 					thread, wbuf + sizeof(cmd));
 				break;
 			}
 			case MBC_ENTER_LOOPER: {
-				err = minib_enter_looper(thread);
+				result = 0;
+				minib_enter_looper(thread);
 				break;
 			}
 			case MBC_EXIT_LOOPER: {
+				result = 0;
 				minib_exit_looper(thread);
 				break;
 			}
@@ -899,8 +905,8 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 				return -ENOTTY;
 			}
 
-			if (err)
-				return err;
+			if (result)
+				return result;
 			wr.write_consumed += sizeof(cmd) + cmd_size;
 		}
 		if (wr.write_consumed != wsize)
@@ -910,12 +916,16 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 	if (rsize > 0) {
 		// TODO handle waiting for response and handling interrupts.
 		(void)rbuf;
+
+		if (thread->looper)
+			result = minib_park(thread);
+		// TODO take a single todo.
 	}
 
 	if (copy_to_user(ubuf, &wr, sizeof(wr)))
 		return -EFAULT;
 
-	return 0;
+	return result;
 }
 
 static int minib_open(struct inode *inode, struct file *filp)
