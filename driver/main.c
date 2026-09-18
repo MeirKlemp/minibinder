@@ -132,15 +132,15 @@ static void minib_clear_todos(struct minib_proc *proc)
 
 static void minib_clear_mmap(struct minib_proc *proc)
 {
-	struct minib_todo *e;
-	struct minib_transaction_data *t;
+	unsigned long off;
+	void *entry;
 
-	list_for_each_entry(e, &proc->todos, node) {
-		t = &e->transaction;
-		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + t->buffer,
-			      t->size);
+	xa_for_each(&proc->alloc_sizes, off, entry) {
+		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + off,
+			      xa_to_value(entry));
 	}
 
+	xa_destroy(&proc->alloc_sizes);
 	gen_pool_destroy(proc->mmap_pool);
 
 	for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
@@ -156,8 +156,8 @@ static void minib_release_proc(struct kref *ref)
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
 	minib_clear_handles(proc);
-	minib_clear_mmap(proc);
 	minib_clear_todos(proc);
+	minib_clear_mmap(proc);
 	put_pid(proc->pid);
 	kfree(proc);
 }
@@ -601,13 +601,21 @@ static long minib_alloc_payload(struct minib_proc *proc, u32 size)
 	}
 	off = addr - MINIB_MMAP_POOL_BASE;
 
+	ret = xa_err(xa_store(&proc->alloc_sizes, off, xa_mk_value(size),
+			      GFP_KERNEL));
+	if (ret)
+		goto undo_gen_pool;
+
 	ret = minib_populate_pages(proc, off, size);
 	if (ret)
-		goto undo;
+		goto undo_all;
 
 	ret = off;
 	goto out;
-undo:
+
+undo_all:
+	xa_erase(&proc->alloc_sizes, off);
+undo_gen_pool:
 	gen_pool_free(proc->mmap_pool, addr, size);
 out:
 	return ret;
@@ -937,6 +945,32 @@ static int minib_do_work(struct minib_thread *thread, void __user *rbuf)
 	return 0;
 }
 
+static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
+{
+	struct minib_proc *p = thread->proc;
+	struct minib_free_buffer fb;
+	unsigned long off;
+	void *entry;
+	int result = 0;
+
+	if (copy_from_user(&fb, buf, sizeof(fb)))
+		return -EFAULT;
+
+	off = fb.buffer;
+
+	scoped_guard(mutex, &p->mmap_mutex)
+	{
+		entry = xa_load(&p->alloc_sizes, off);
+		result = xa_err(entry);
+		if (result)
+			return result;
+		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
+			      xa_to_value(entry));
+		xa_erase(&p->alloc_sizes, off);
+	}
+	return result;
+}
+
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
@@ -985,6 +1019,11 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			case MBC_RETURN_FROM_LOOPER: {
 				result = 0;
 				minib_return_from_looper(thread);
+				break;
+			}
+			case MBC_FREE_BUFFER: {
+				result = minib_free_buffer(thread,
+							   wbuf + sizeof(cmd));
 				break;
 			}
 			default:
@@ -1070,6 +1109,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	gen_pool_set_algo(proc->mmap_pool, gen_pool_best_fit, NULL);
 	gen_pool_add(proc->mmap_pool, MINIB_MMAP_POOL_BASE, MINIB_MMAP_MAX_SIZE,
 		     NUMA_NO_NODE);
+	xa_init(&proc->alloc_sizes);
 	proc->mmap_size = 0;
 	proc->allocated_pages = 0;
 

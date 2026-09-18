@@ -8,6 +8,7 @@
 #include <linux/kref.h>
 #include <linux/mm.h>
 #include <linux/genalloc.h>
+#include <linux/xarray.h>
 #include <linux/wait.h>
 
 #include <uapi/minibinder.h>
@@ -54,14 +55,15 @@ struct minib_proc {
 	struct rb_root handles_by_obj;
 	u64 next_handle;
 
-	// locks mmap_size, allocated_pages, pages and pool allocation.
+	// mmap_mutex locks mmap_size, allocated_pages, allocated sizes,
+	// pages and pool allocation.
 	// shouldn't lock for writing inside the pages.
 	struct mutex mmap_mutex;
 	struct page *pages[MINIB_MMAP_MAX_PAGES];
 	struct gen_pool *mmap_pool;
+	struct xarray alloc_sizes; // for freeing allocated objects.
 	u32 mmap_size;
 	u32 allocated_pages;
-	// TODO add xarray of allocated objects->size.
 };
 
 struct minib_thread {

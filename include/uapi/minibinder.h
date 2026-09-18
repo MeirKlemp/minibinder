@@ -77,6 +77,10 @@ struct minib_transaction_data {
 	__u32 sender_euid;
 };
 
+struct minib_free_buffer {
+	__aligned_u64 buffer;
+};
+
 #define MINIB_TRANSACTION_MAX_SIZE (1UL << 20)
 #define MINIB_TRANSACTION_MAX_OFFSETS 1024
 
@@ -88,6 +92,7 @@ struct minib_transaction_data {
 #define MBC_ENTER_LOOPER _IO(MINIB_WRITE_MAGIC, 1)
 #define MBC_EXIT_LOOPER _IO(MINIB_WRITE_MAGIC, 2)
 #define MBC_RETURN_FROM_LOOPER _IO(MINIB_WRITE_MAGIC, 3)
+#define MBC_FREE_BUFFER _IOW(MINIB_WRITE_MAGIC, 4, struct minib_free_buffer)
 
 #define MBR_TRANSACTION _IOR(MINIB_READ_MAGIC, 0, struct minib_transaction_data)
 #endif

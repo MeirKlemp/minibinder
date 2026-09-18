@@ -146,12 +146,36 @@ int minib_create_thread_pool(struct minib_driver *d) {
     return 0;
 }
 
-static void minib_handle_transaction(struct minib_driver *d,
-                                     struct minib_transaction_data *t) {
-    struct minib_object *target = (struct minib_object *)(uintptr_t)t->target;
+static int minib_free_buffer(struct minib_driver *d, uint64_t buffer) {
+    struct minib_free_buffer fb = { .buffer = buffer };
+    size_t write_size = sizeof(fb) + 4;
+    char write_buffer[write_size];
+
+    *(uint32_t *)write_buffer = MBC_FREE_BUFFER;
+    memcpy(write_buffer + 4, &fb, sizeof(fb));
+
+    struct minib_write_read wr = {
+        .write_size = write_size,
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
+    struct minib_transaction_data td;
+    memcpy(&td, buffer, sizeof(td));
+
+    struct minib_object *target = (struct minib_object *)(uintptr_t)td.target;
     struct minib_data data = {
-        .buf = d->base + (uint64_t)t->buffer,
-        .size = t->size,
+        .buf = d->base + td.buffer,
+        .size = td.size,
         .offsets = NULL,
         .nr_offsets = 0,
         .release = NULL,
@@ -163,28 +187,27 @@ static void minib_handle_transaction(struct minib_driver *d,
         .nr_offsets = 0,
         .release = NULL,
     };
-    struct minib_transaction transaction = {
-        .code = t->code,
+    struct minib_transaction t = {
+        .code = td.code,
         .data = data,
-        .flags = t->flags,
-        .sender_pid = t->sender_pid,
-        .sender_euid = t->sender_euid,
+        .flags = td.flags,
+        .sender_pid = td.sender_pid,
+        .sender_euid = td.sender_euid,
     };
 
-    if (target->on_transact(&transaction, &reply)) {
+    if (target->on_transact(&t, &reply)) {
         (void)d; // TODO send reply.
     }
 
     if (reply.release)
         reply.release(&reply);
-    // TODO free data buffer.
+    minib_free_buffer(d, td.buffer);
 }
 
 int minib_join_thread_pool(struct minib_driver *d) {
     volatile bool *is_active = &d->active;
     uint32_t cmd = MBC_ENTER_LOOPER, cmd_size, read = 0;
     char read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
-    struct minib_transaction_data t;
     struct minib_write_read wr = {
         .write_size = sizeof(cmd),
         .write_consumed = 0,
@@ -210,8 +233,7 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 break;
             switch (cmd) {
             case MBR_TRANSACTION: {
-                memcpy(&t, read_buffer + sizeof(cmd), cmd_size);
-                minib_handle_transaction(d, &t);
+                minib_handle_transaction(d, read_buffer + sizeof(cmd));
                 break;
             }
             default:
