@@ -306,6 +306,8 @@ static int minib_current_thread(struct minib_proc *proc,
 		t->proc = proc;
 		t->tid = get_pid(tid);
 		t->looper = false;
+		t->parked = false;
+		t->return_from_looper = false;
 		kref_init(&t->refcount);
 		minib_pid_node_init(&t->node, pid_nr(tid));
 		minib_insert_thread(&proc->rb_threads, t);
@@ -841,15 +843,41 @@ static void minib_exit_looper(struct minib_thread *thread)
 	thread->looper = false;
 }
 
+static void minib_return_from_looper(struct minib_thread *thread)
+{
+	struct rb_node *node;
+	struct minib_pid_node *e;
+	struct minib_thread *t;
+
+	scoped_guard(mutex, &thread->proc->threads_mutex)
+	{
+		for (node = rb_first(&thread->proc->rb_threads); node;
+		     node = rb_next(node)) {
+			e = rb_entry(node, struct minib_pid_node, rb);
+			t = container_of(e, struct minib_thread, node);
+
+			if (t->looper)
+				t->return_from_looper = true;
+		}
+	}
+	wake_up_interruptible_all(&thread->proc->rq);
+}
+
+static inline bool minib_has_work(struct minib_thread *thread)
+{
+	return !minib_proc_is_alive(thread->proc) ||
+	       READ_ONCE(thread->proc->nr_todos) > 0 ||
+	       READ_ONCE(thread->return_from_looper);
+}
+
 static int minib_park(struct minib_thread *thread)
 {
 	int result;
 
 	thread->parked = true;
-	result = wait_event_interruptible_exclusive(
-		thread->proc->rq,
-		!minib_proc_is_alive(thread->proc) ||
-			READ_ONCE(thread->proc->nr_todos) > 0);
+	result = wait_event_interruptible_exclusive(thread->proc->rq,
+						    minib_has_work(thread));
+	thread->return_from_looper = false;
 	thread->parked = false;
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
@@ -899,6 +927,11 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			case MBC_EXIT_LOOPER: {
 				result = 0;
 				minib_exit_looper(thread);
+				break;
+			}
+			case MBC_RETURN_FROM_LOOPER: {
+				result = 0;
+				minib_return_from_looper(thread);
 				break;
 			}
 			default:
@@ -980,6 +1013,26 @@ static int minib_open(struct inode *inode, struct file *filp)
 	pr_info("open by pid %d\n", pid_nr(proc->pid));
 out_put_pid:
 	put_pid(pid);
+	return result;
+}
+
+static int minib_flush(struct file *filp, fl_owner_t id)
+{
+	struct minib_proc *proc = filp->private_data;
+	struct minib_thread *thread = NULL;
+	int result = 0;
+
+	result = minib_current_thread(proc, &thread);
+	if (result)
+		return result;
+
+	scoped_guard(mutex, &proc->threads_mutex)
+	{
+		minib_pid_erase(&proc->rb_threads, &thread->node);
+		minib_put_thread(thread);
+	}
+
+	minib_put_thread(thread);
 	return result;
 }
 
@@ -1092,12 +1145,12 @@ static int minib_mmap(struct file *filp, struct vm_area_struct *vma)
 static const struct file_operations minib_fops = {
 	.owner = THIS_MODULE,
 	.open = minib_open,
+	.flush = minib_flush,
 	.release = minib_release,
 	.unlocked_ioctl = minib_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.llseek = noop_llseek,
 	.mmap = minib_mmap,
-	// TODO add flush for cleaning stale threads.
 };
 
 static struct miscdevice minib_misc = {

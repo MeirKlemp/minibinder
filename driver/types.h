@@ -70,6 +70,7 @@ struct minib_thread {
 	struct kref refcount;
 	bool looper;
 	bool parked;
+	bool return_from_looper;
 };
 
 struct minib_todo {

@@ -27,6 +27,7 @@ struct minib_driver {
     uint32_t caps;
     void *base;
     struct minib_thread threads[MINIB_THREAD_POOL_SIZE];
+    bool active;
 };
 
 struct minib_data {

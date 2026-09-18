@@ -8,6 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 
+static int minib_return_from_looper(struct minib_driver *d);
+
 int minib_open_at(struct minib_driver *d, const char *dev) {
     int fd;
     struct minib_get_version v;
@@ -40,6 +42,7 @@ int minib_open_at(struct minib_driver *d, const char *dev) {
     d->abi_version = v.abi_version;
     d->caps = v.caps;
     d->base = base;
+    d->active = true;
 
     for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
         d->threads[i].driver = d;
@@ -50,8 +53,13 @@ int minib_open_at(struct minib_driver *d, const char *dev) {
 }
 
 void minib_close(struct minib_driver *d) {
-    if (d->fd >= 0) {
-        // TODO close thread pool
+    if (d->active) {
+        d->active = false;
+        minib_return_from_looper(d);
+        for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
+            if (d->threads[i].running)
+                pthread_join(d->threads[i].tid, NULL);
+        }
         munmap(d->base, 1024 * 1024);
         close(d->fd);
         d->fd = -1;
@@ -139,7 +147,33 @@ int minib_create_thread_pool(struct minib_driver *d) {
 }
 
 int minib_join_thread_pool(struct minib_driver *d) {
+    volatile bool *is_active = &d->active;
     uint32_t cmd = MBC_ENTER_LOOPER;
+    char read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
+    struct minib_write_read wr = {
+        .write_size = sizeof(cmd),
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)&cmd,
+        .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
+        .read_consumed = 0,
+        .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
+    };
+    while (*is_active) {
+        if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+            // TODO handle different errors.
+            return -errno;
+        }
+
+        wr.write_size = 0;
+        wr.write_consumed = 0;
+        wr.write_buffer = 0;
+        wr.read_consumed = 0;
+    }
+    return 0;
+}
+
+int minib_exit_thread_pool(struct minib_driver *d) {
+    uint32_t cmd = MBC_EXIT_LOOPER;
     struct minib_write_read wr = {
         .write_size = sizeof(cmd),
         .write_consumed = 0,
@@ -154,8 +188,8 @@ int minib_join_thread_pool(struct minib_driver *d) {
     return 0;
 }
 
-int minib_exit_thread_pool(struct minib_driver *d) {
-    uint32_t cmd = MBC_EXIT_LOOPER;
+static int minib_return_from_looper(struct minib_driver *d) {
+    uint32_t cmd = MBC_RETURN_FROM_LOOPER;
     struct minib_write_read wr = {
         .write_size = sizeof(cmd),
         .write_consumed = 0,
