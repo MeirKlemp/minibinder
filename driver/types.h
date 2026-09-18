@@ -61,6 +61,7 @@ struct minib_proc {
 	struct gen_pool *mmap_pool;
 	u32 mmap_size;
 	u32 allocated_pages;
+	// TODO add xarray of allocated objects->size.
 };
 
 struct minib_thread {

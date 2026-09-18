@@ -906,6 +906,37 @@ static int minib_park(struct minib_thread *thread)
 	return result;
 }
 
+static int minib_do_work(struct minib_thread *thread, void __user *rbuf)
+{
+	struct minib_todo *todo = NULL;
+
+	scoped_guard(mutex, &thread->proc->todos_mutex)
+	{
+		if (thread->proc->nr_todos) {
+			todo = list_first_entry(&thread->proc->todos,
+						struct minib_todo, node);
+			list_del(&todo->node);
+			thread->proc->nr_todos--;
+		}
+	}
+
+	if (todo) {
+		// TODO set pid and euid.
+		// TODO clean payload of todo.
+		if (copy_to_user(rbuf, &todo->transaction,
+				 sizeof(todo->transaction))) {
+			scoped_guard(mutex, &thread->proc->todos_mutex)
+			{
+				list_add(&thread->proc->todos, &todo->node);
+				thread->proc->nr_todos++;
+			}
+			return -EFAULT;
+		}
+	}
+
+	return 0;
+}
+
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
@@ -969,18 +1000,31 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 	}
 
 	if (rsize > 0) {
-		// TODO handle waiting for response and handling interrupts.
-		(void)rbuf;
+		// TODO handle waiting for reply.
+		wr.read_consumed = 0;
+		rbuf = u64_to_user_ptr(wr.read_buffer);
 
-		if (thread->looper)
+		if (thread->looper) {
+			cmd = MBR_TRANSACTION;
+			cmd_size = _IOC_SIZE(cmd);
+			if (wr.read_consumed + sizeof(cmd) + cmd_size > rsize)
+				goto out_copy_wr;
 			result = minib_park(thread);
-		// TODO take a single todo.
+			if (result)
+				goto out_copy_wr;
+			if (copy_to_user(rbuf, &cmd, sizeof(cmd)))
+				return -EFAULT;
+			result = minib_do_work(thread, rbuf + sizeof(cmd));
+			if (result)
+				goto out_copy_wr;
+			wr.read_consumed += sizeof(cmd) + cmd_size;
+		}
 	}
-	thread->return_from_looper = false;
 
+out_copy_wr:
+	thread->return_from_looper = false;
 	if (copy_to_user(ubuf, &wr, sizeof(wr)))
 		return -EFAULT;
-
 	return result;
 }
 

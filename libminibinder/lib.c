@@ -146,10 +146,45 @@ int minib_create_thread_pool(struct minib_driver *d) {
     return 0;
 }
 
+static void minib_handle_transaction(struct minib_driver *d,
+                                     struct minib_transaction_data *t) {
+    struct minib_object *target = (struct minib_object *)(uintptr_t)t->target;
+    struct minib_data data = {
+        .buf = d->base + (uint64_t)t->buffer,
+        .size = t->size,
+        .offsets = NULL,
+        .nr_offsets = 0,
+        .release = NULL,
+    };
+    struct minib_data reply = {
+        .buf = NULL,
+        .size = 0,
+        .offsets = NULL,
+        .nr_offsets = 0,
+        .release = NULL,
+    };
+    struct minib_transaction transaction = {
+        .code = t->code,
+        .data = data,
+        .flags = t->flags,
+        .sender_pid = t->sender_pid,
+        .sender_euid = t->sender_euid,
+    };
+
+    if (target->on_transact(&transaction, &reply)) {
+        (void)d; // TODO send reply.
+    }
+
+    if (reply.release)
+        reply.release(&reply);
+    // TODO free data buffer.
+}
+
 int minib_join_thread_pool(struct minib_driver *d) {
     volatile bool *is_active = &d->active;
-    uint32_t cmd = MBC_ENTER_LOOPER;
+    uint32_t cmd = MBC_ENTER_LOOPER, cmd_size, read = 0;
     char read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
+    struct minib_transaction_data t;
     struct minib_write_read wr = {
         .write_size = sizeof(cmd),
         .write_consumed = 0,
@@ -164,10 +199,34 @@ int minib_join_thread_pool(struct minib_driver *d) {
             return -errno;
         }
 
+        while (read < wr.read_consumed) {
+            if (read + sizeof(cmd) > wr.read_consumed)
+                break;
+            memcpy(&cmd, read_buffer, sizeof(cmd));
+            if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
+                break;
+            cmd_size = _IOC_SIZE(cmd);
+            if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
+                break;
+            switch (cmd) {
+            case MBR_TRANSACTION: {
+                memcpy(&t, read_buffer + sizeof(cmd), cmd_size);
+                minib_handle_transaction(d, &t);
+                break;
+            }
+            default:
+                // break the loop
+                read = wr.read_consumed;
+                break;
+            }
+            read += sizeof(cmd) + cmd_size;
+        }
+
         wr.write_size = 0;
         wr.write_consumed = 0;
         wr.write_buffer = 0;
         wr.read_consumed = 0;
+        read = 0;
     }
     return 0;
 }
