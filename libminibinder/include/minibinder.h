@@ -9,14 +9,25 @@ extern "C" {
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <pthread.h>
 
 #define MINIB_API __attribute__((visibility("default")))
+
+#define MINIB_THREAD_POOL_SIZE 15
+
+struct minib_thread {
+    pthread_t tid;
+    struct minib_driver *driver;
+    bool running;
+};
 
 struct minib_driver {
     int fd;
     uint32_t abi_version;
     uint32_t caps;
     void *base;
+    struct minib_thread threads[MINIB_THREAD_POOL_SIZE];
+    bool active;
 };
 
 struct minib_data {
@@ -72,6 +83,12 @@ MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
 
 MINIB_API int minib_transact(struct minib_driver *d, struct minib_ref ref,
                              struct minib_transaction *t, struct minib_data *reply);
+
+MINIB_API int minib_create_thread_pool(struct minib_driver *d);
+
+MINIB_API int minib_join_thread_pool(struct minib_driver *d);
+
+MINIB_API int minib_exit_thread_pool(struct minib_driver *d);
 
 MINIB_API int minib_write_object(struct minib_data *data, struct minib_object *obj,
                                  uint32_t offset);

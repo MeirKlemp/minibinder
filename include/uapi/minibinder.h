@@ -85,4 +85,7 @@ struct minib_transaction_data {
 
 #define MBC_TRANSACTION \
 	_IOW(MINIB_WRITE_MAGIC, 0, struct minib_transaction_data)
+#define MBC_ENTER_LOOPER _IO(MINIB_WRITE_MAGIC, 1)
+#define MBC_EXIT_LOOPER _IO(MINIB_WRITE_MAGIC, 2)
+#define MBC_RETURN_FROM_LOOPER _IO(MINIB_WRITE_MAGIC, 3)
 #endif
