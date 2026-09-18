@@ -180,17 +180,16 @@ bool minib_proc_is_alive(struct minib_proc *proc)
 	return proc && atomic_read(&proc->is_alive);
 }
 
-void minib_ctx_manager_get(struct minib_object **obj)
+struct minib_object *minib_ctx_manager_get(void)
 {
-	struct minib_object *release_obj = NULL;
-	*obj = NULL;
+	struct minib_object *result = NULL, *release_obj = NULL;
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
 		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
 
 		if (ctx_obj) {
 			if (minib_object_is_alive(ctx_obj)) {
-				*obj = minib_get_object(ctx_obj);
+				result = minib_get_object(ctx_obj);
 			} else {
 				release_obj = ctx_obj;
 				minib_context.ctx_manager.obj = NULL;
@@ -198,6 +197,7 @@ void minib_ctx_manager_get(struct minib_object **obj)
 		}
 	}
 	minib_put_object(release_obj);
+	return result;
 }
 
 static void minib_insert_proc(struct rb_root *tree, struct minib_proc *proc)
@@ -641,11 +641,12 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	struct minib_proc *proc = thread->proc;
 	struct minib_object_ref *obj_ref = NULL;
 	struct minib_handle *handle = NULL;
-	struct minib_object *obj = NULL;
+	struct minib_object *obj = NULL, *release_obj = NULL;
 	struct page *page = NULL;
 	void __user *offsets_src = NULL;
 	u32 *offsets = NULL;
 	u32 offset = 0, i = 0;
+	bool ref_of_target = true;
 	int result = 0;
 
 	offsets_src = u64_to_user_ptr(t->offsets);
@@ -685,19 +686,42 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			break;
 		}
 		case MINIB_HANDLE: {
-			scoped_guard(mutex, &proc->handles_mutex)
-				handle = minib_find_handle(&proc->handles_by_nr,
-							   obj_ref->handle);
-			if (!handle || !minib_object_is_alive(handle->ref)) {
-				result = -EINVAL;
-				goto out;
+			if (obj_ref->handle == 0) {
+				obj = minib_ctx_manager_get();
+				if (!obj) {
+					result = -EINVAL;
+					goto out;
+				}
+				release_obj = obj;
+			} else {
+				scoped_guard(mutex, &proc->handles_mutex)
+				{
+					handle = minib_find_handle(
+						&proc->handles_by_nr,
+						obj_ref->handle);
+				}
+				if (!handle ||
+				    !minib_object_is_alive(handle->ref)) {
+					result = -EINVAL;
+					goto out;
+				}
+				obj = handle->ref;
+				release_obj = NULL;
 			}
-			// TODO give ptr when the handle refs target object
-			result = minib_create_handle(&handle, target,
-						     handle->ref);
-			if (result)
-				goto out;
-			obj_ref->handle = handle->nr;
+			scoped_guard(mutex, &obj->proc_mutex)
+			{
+				ref_of_target = target == obj->proc;
+			}
+			if (ref_of_target)
+				obj_ref->ptr = (u64)(uintptr_t)obj->ptr;
+			else if (obj_ref->handle != 0) {
+				result = minib_create_handle(&handle, target,
+							     handle->ref);
+				if (result)
+					goto out;
+				obj_ref->handle = handle->nr;
+			}
+			minib_put_object(release_obj);
 			break;
 		}
 		default:
@@ -748,7 +772,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	}
 
 	if (t->target == 0)
-		minib_ctx_manager_get(&target);
+		target = minib_ctx_manager_get();
 	else {
 		scoped_guard(mutex, &proc->handles_mutex)
 		{

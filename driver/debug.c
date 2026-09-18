@@ -138,7 +138,7 @@ static int minib_print_procs(struct seq_file *s)
 	struct minib_proc *p, *ctx_manager_proc;
 	struct minib_object *ctx_manager_obj;
 
-	minib_ctx_manager_get(&ctx_manager_obj);
+	ctx_manager_obj = minib_ctx_manager_get();
 	ctx_manager_proc = minib_object_try_get_proc(ctx_manager_obj);
 	if (!ctx_manager_obj)
 		seq_puts(s, "context manager: not set\n\n");

@@ -120,6 +120,6 @@ bool minib_object_is_alive(struct minib_object *obj);
 struct minib_proc *minib_object_try_get_proc(struct minib_object *obj);
 
 // the caller should put the object.
-void minib_ctx_manager_get(struct minib_object **obj);
+struct minib_object *minib_ctx_manager_get(void);
 
 #endif
