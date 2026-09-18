@@ -856,8 +856,7 @@ static void minib_return_from_looper(struct minib_thread *thread)
 			e = rb_entry(node, struct minib_pid_node, rb);
 			t = container_of(e, struct minib_thread, node);
 
-			if (t->looper)
-				t->return_from_looper = true;
+			t->return_from_looper = true;
 		}
 	}
 	wake_up_interruptible_all(&thread->proc->rq);
@@ -877,7 +876,6 @@ static int minib_park(struct minib_thread *thread)
 	thread->parked = true;
 	result = wait_event_interruptible_exclusive(thread->proc->rq,
 						    minib_has_work(thread));
-	thread->return_from_looper = false;
 	thread->parked = false;
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
@@ -954,6 +952,7 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			result = minib_park(thread);
 		// TODO take a single todo.
 	}
+	thread->return_from_looper = false;
 
 	if (copy_to_user(ubuf, &wr, sizeof(wr)))
 		return -EFAULT;
