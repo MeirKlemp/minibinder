@@ -97,4 +97,9 @@ struct minib_free_buffer {
 
 #define MBR_TRANSACTION _IOR(MINIB_READ_MAGIC, 0, struct minib_transaction_data)
 #define MBR_TRANSACTION_COMPLETE _IO(MINIB_READ_MAGIC, 1)
+
+static inline int minib_cmd_with_trnc(__u32 cmd)
+{
+	return cmd == MBC_TRANSACTION || cmd == MBR_TRANSACTION;
+}
 #endif

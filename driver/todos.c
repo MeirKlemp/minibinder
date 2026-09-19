@@ -11,7 +11,7 @@ void minib_todos_clear(struct minib_todos_queue *todos)
 
 	list_for_each_entry_safe(e, tmp, &todos->head, node) {
 		list_del(&e->node);
-		kfree(e);
+		minib_todo_free(e);
 	}
 	todos->items = 0;
 }
@@ -50,4 +50,11 @@ struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos)
 	}
 
 	return todo;
+}
+
+void minib_todo_free(struct minib_todo *todo)
+{
+	if (minib_cmd_with_trnc(todo->cmd))
+		minib_put_thread(todo->data.sender);
+	kfree(todo);
 }

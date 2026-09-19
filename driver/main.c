@@ -78,6 +78,10 @@ static void minib_clear_threads(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		thread = container_of(node, struct minib_thread, node);
+		scoped_guard(spinlock, &thread->proc_lock)
+		{
+			thread->proc = NULL;
+		}
 		minib_put_thread(thread);
 	}
 
@@ -92,7 +96,7 @@ static void minib_clear_objects(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		obj = container_of(node, struct minib_object, node);
-		scoped_guard(mutex, &obj->proc_mutex)
+		scoped_guard(spinlock, &obj->proc_lock)
 		{
 			obj->proc = NULL;
 		}
@@ -210,8 +214,8 @@ static void minib_erase_proc_from_context(struct minib_proc *proc)
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
 		if (minib_context.ctx_manager.obj) {
-			scoped_guard(mutex,
-				     &minib_context.ctx_manager.obj->proc_mutex)
+			scoped_guard(spinlock,
+				     &minib_context.ctx_manager.obj->proc_lock)
 			{
 				if (proc ==
 				    minib_context.ctx_manager.obj->proc) {
@@ -296,9 +300,10 @@ static int minib_current_thread(struct minib_proc *proc,
 		t->parked = false;
 		t->return_from_looper = false;
 		kref_init(&t->refcount);
+		spin_lock_init(&t->proc_lock);
 		minib_pid_node_init(&t->node, pid_nr(tid));
-		minib_insert_thread(&proc->rb_threads, t);
 		minib_todos_init(&t->todos, MINIB_MAX_THREAD_TODOS);
+		minib_insert_thread(&proc->rb_threads, t);
 		*thread = t;
 	}
 
@@ -307,6 +312,26 @@ static int minib_current_thread(struct minib_proc *proc,
 out_put_pid:
 	put_pid(tid);
 	return result;
+}
+
+bool minib_thread_is_alive(struct minib_thread *thread)
+{
+	if (!thread)
+		return false;
+	guard(spinlock)(&thread->proc_lock);
+	return minib_proc_is_alive(thread->proc);
+}
+
+struct minib_proc *minib_thread_try_get_proc(struct minib_thread *thread)
+{
+	if (!thread)
+		return NULL;
+	guard(spinlock)(&thread->proc_lock);
+	if (!minib_proc_is_alive(thread->proc))
+		return NULL;
+	if (!kref_get_unless_zero(&thread->proc->refcount))
+		return NULL;
+	return thread->proc;
 }
 
 static void minib_release_object(struct kref *ref)
@@ -377,12 +402,12 @@ static int minib_create_object(struct minib_object **obj,
 	o->ptr = p;
 	o->proc = proc;
 	minib_u64_node_init(&o->node, ptr);
-	mutex_init(&o->proc_mutex);
+	spin_lock_init(&o->proc_lock);
 	kref_init(&o->refcount);
 
 	minib_insert_object(&proc->objects, o, &old);
 	if (old) {
-		scoped_guard(mutex, &old->proc_mutex)
+		scoped_guard(spinlock, &old->proc_lock)
 		{
 			old->proc = NULL;
 		}
@@ -399,7 +424,7 @@ bool minib_object_is_alive(struct minib_object *obj)
 {
 	if (!obj)
 		return false;
-	guard(mutex)(&obj->proc_mutex);
+	guard(spinlock)(&obj->proc_lock);
 	return minib_proc_is_alive(obj->proc);
 }
 
@@ -407,7 +432,7 @@ struct minib_proc *minib_object_try_get_proc(struct minib_object *obj)
 {
 	if (!obj)
 		return NULL;
-	guard(mutex)(&obj->proc_mutex);
+	guard(spinlock)(&obj->proc_lock);
 	if (!minib_proc_is_alive(obj->proc))
 		return NULL;
 	if (!kref_get_unless_zero(&obj->proc->refcount))
@@ -459,7 +484,7 @@ static int minib_create_handle(struct minib_handle **handle,
 	struct minib_handle *h = NULL;
 	int result = 0;
 
-	scoped_guard(mutex, &obj->proc_mutex)
+	scoped_guard(spinlock, &obj->proc_lock)
 	{
 		if (!obj->proc || proc == obj->proc)
 			return -EINVAL;
@@ -719,7 +744,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				obj = handle->ref;
 				release_obj = NULL;
 			}
-			scoped_guard(mutex, &obj->proc_mutex)
+			scoped_guard(spinlock, &obj->proc_lock)
 			{
 				ref_of_target = target == obj->proc;
 			}
@@ -761,7 +786,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_handle *handle = NULL;
 	void __user *payload_src = NULL;
 	unsigned long payload_off = 0;
-	kuid_t euid = current_euid();
 	int result = 0;
 
 	todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
@@ -777,6 +801,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	}
 
 	target_todo->cmd = MBR_TRANSACTION;
+	target_todo->data.sender = minib_get_thread(thread);
 	td = &target_todo->data.transaction;
 
 	if (copy_from_user(td, buf, sizeof(*td))) {
@@ -854,9 +879,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 		// TODO copy offsets into target memory.
 	}
 
-	// TODO set these values at target side when it handles the todo.
-	td->sender_euid = from_kuid_munged(current_user_ns(), euid);
-	td->sender_pid = pid_nr(thread->proc->pid);
+	td->sender_euid = 0;
+	td->sender_pid = 0;
 
 	result = minib_todos_enqueue(&target_proc->todos, target_todo);
 	if (result)
@@ -961,6 +985,10 @@ static int minib_do_work(struct minib_todos_queue *todos, void __user *rbuf,
 			 u32 size, u32 *out_size)
 {
 	struct minib_todo *todo = NULL;
+	struct minib_transaction_data *td;
+	struct minib_proc *p;
+	struct minib_thread *t;
+	kuid_t euid = current_euid();
 	u32 cmd, cmd_size;
 	u32 s = 0;
 	int result = 0;
@@ -970,11 +998,23 @@ static int minib_do_work(struct minib_todos_queue *todos, void __user *rbuf,
 		if (!todo)
 			break;
 
-		// TODO set pid and euid.
 		cmd = todo->cmd;
 		cmd_size = _IOC_SIZE(cmd);
 		if (s + sizeof(cmd) + cmd_size > size)
 			goto undo;
+
+		if (minib_cmd_with_trnc(cmd)) {
+			td = &todo->data.transaction;
+			t = todo->data.sender;
+			p = minib_thread_try_get_proc(t);
+			if (p) {
+				td->sender_euid = from_kuid_munged(
+					current_user_ns(), euid);
+				td->sender_pid = pid_vnr(p->pid);
+			}
+			minib_put_proc(p);
+			p = NULL;
+		}
 
 		if (copy_to_user(rbuf, &cmd, sizeof(cmd)))
 			goto undo_fault;
@@ -984,10 +1024,10 @@ static int minib_do_work(struct minib_todos_queue *todos, void __user *rbuf,
 			goto undo_fault;
 
 		s += sizeof(cmd) + cmd_size;
-		kfree(todo);
+		minib_todo_free(todo);
 
 		// Stop work if todo has a transaction.
-		if (cmd == MBR_TRANSACTION)
+		if (minib_cmd_with_trnc(cmd))
 			break;
 	}
 
@@ -997,6 +1037,11 @@ static int minib_do_work(struct minib_todos_queue *todos, void __user *rbuf,
 undo_fault:
 	result = -EFAULT;
 undo:
+	if (minib_cmd_with_trnc(cmd)) {
+		td = &todo->data.transaction;
+		td->sender_euid = 0;
+		td->sender_pid = 0;
+	}
 	minib_todos_enqueue_first_nocheck(todos, todo);
 	return result;
 }

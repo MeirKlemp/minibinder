@@ -3,6 +3,7 @@
 #define MINIB_TYPES_H_
 
 #include <linux/mutex.h>
+#include <linux/spinlock.h>
 #include <linux/pid.h>
 #include <linux/rbtree.h>
 #include <linux/kref.h>
@@ -18,14 +19,14 @@
 #include "todos.h"
 
 /*
- * Mutexes order:
- * * never nest locking two minib_context mutexes
- * * never nest locking two minib_proc mutexes
- * * minib_context mutexes before minib_proc mutexes
- * * minib_context and minib_proc mutexes before
- *   minib_thread mutexes
- * * minib_context and minib_proc mutexes before
- *   minib_object mutex
+ * Locks order:
+ * * never nest locking two minib_context locks
+ * * never nest locking two minib_proc locks
+ * * minib_context locks before minib_proc locks
+ * * minib_context and minib_proc locks before
+ *   minib_thread locks
+ * * minib_context and minib_proc locks before
+ *   minib_object locks
  */
 
 #define MINIB_MAX_TODOS 1024
@@ -72,7 +73,8 @@ struct minib_thread {
 	struct pid *tid;
 	struct kref refcount;
 
-	struct minib_proc *proc;
+	spinlock_t proc_lock;
+	struct minib_proc *proc; // weak reference
 
 	bool looper;
 	bool parked;
@@ -85,13 +87,16 @@ struct minib_todo {
 	struct list_head node;
 	u32 cmd;
 	union {
-		struct minib_transaction_data transaction;
+		struct {
+			struct minib_transaction_data transaction;
+			struct minib_thread *sender;
+		};
 	} data;
 };
 
 struct minib_object {
 	void __user *ptr;
-	struct mutex proc_mutex;
+	spinlock_t proc_lock;
 	struct minib_proc *proc; // weak reference
 	struct minib_u64_node node;
 	struct kref refcount;
@@ -118,12 +123,14 @@ struct minib_context {
 
 extern struct minib_context minib_context;
 
-void minib_put_thread(struct minib_thread *thread);
-struct minib_thread *minib_get_thread(struct minib_thread *thread);
-
 struct minib_proc *minib_get_proc(struct minib_proc *proc);
 void minib_put_proc(struct minib_proc *proc);
 bool minib_proc_is_alive(struct minib_proc *proc);
+
+void minib_put_thread(struct minib_thread *thread);
+struct minib_thread *minib_get_thread(struct minib_thread *thread);
+bool minib_thread_is_alive(struct minib_thread *thread);
+struct minib_proc *minib_thread_try_get_proc(struct minib_thread *thread);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);

@@ -62,6 +62,7 @@ static int minib_print_todos(struct seq_file *s, struct minib_todos_queue *t,
 			seq_puts(s, minib_cmdstr(e->cmd));
 			switch (e->cmd) {
 			case MBR_TRANSACTION: {
+				// TODO get pid and euid from sender
 				td = &e->data.transaction;
 				seq_printf(
 					s,
