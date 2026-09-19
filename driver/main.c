@@ -40,17 +40,13 @@ struct minib_context minib_context = {
 	.procs = RB_ROOT,
 };
 
-static void minib_free_thread(struct minib_thread *thread)
-{
-	put_pid(thread->tid);
-	kfree(thread);
-}
-
 static void minib_release_thread(struct kref *ref)
 {
 	struct minib_thread *thread =
 		container_of(ref, struct minib_thread, refcount);
-	minib_free_thread(thread);
+	minib_todos_clear(&thread->todos);
+	put_pid(thread->tid);
+	kfree(thread);
 }
 
 void minib_put_thread(struct minib_thread *thread)
@@ -121,16 +117,6 @@ static void minib_clear_handles(struct minib_proc *proc)
 	proc->handles_by_obj = RB_ROOT;
 }
 
-static void minib_clear_todos(struct minib_proc *proc)
-{
-	struct minib_todo *e, *tmp;
-
-	list_for_each_entry_safe(e, tmp, &proc->todos, node) {
-		list_del(&e->node);
-		kfree(e);
-	}
-}
-
 static void minib_clear_mmap(struct minib_proc *proc)
 {
 	unsigned long off;
@@ -157,8 +143,8 @@ static void minib_release_proc(struct kref *ref)
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
 	minib_clear_handles(proc);
-	minib_clear_todos(proc);
 	minib_clear_mmap(proc);
+	minib_todos_clear(&proc->todos);
 	put_pid(proc->pid);
 	kfree(proc);
 }
@@ -312,6 +298,7 @@ static int minib_current_thread(struct minib_proc *proc,
 		kref_init(&t->refcount);
 		minib_pid_node_init(&t->node, pid_nr(tid));
 		minib_insert_thread(&proc->rb_threads, t);
+		minib_todos_init(&t->todos, MINIB_MAX_THREAD_TODOS);
 		*thread = t;
 	}
 
@@ -767,8 +754,8 @@ out:
 static int minib_write_transaction(struct minib_thread *thread,
 				   void __user *buf)
 {
-	struct minib_todo *todo = NULL;
-	struct minib_transaction_data *t = NULL;
+	struct minib_todo *todo = NULL, *target_todo = NULL;
+	struct minib_transaction_data *td = NULL;
 	struct minib_proc *target_proc = NULL, *proc = thread->proc;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
@@ -783,30 +770,37 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	t = &todo->transaction;
+	target_todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
+	if (!target_todo) {
+		result = -ENOMEM;
+		goto out;
+	}
 
-	if (copy_from_user(t, buf, sizeof(*t))) {
+	target_todo->cmd = MBR_TRANSACTION;
+	td = &target_todo->data.transaction;
+
+	if (copy_from_user(td, buf, sizeof(*td))) {
 		result = -EFAULT;
 		goto out;
 	}
 
-	if (t->size > MINIB_TRANSACTION_MAX_SIZE) {
+	if (td->size > MINIB_TRANSACTION_MAX_SIZE) {
 		result = -EINVAL;
 		goto out;
 	}
 
-	if (t->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
+	if (td->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
 		result = -EINVAL;
 		goto out;
 	}
 
-	if (t->target == 0)
+	if (td->target == 0)
 		target = minib_ctx_manager_get();
 	else {
 		scoped_guard(mutex, &proc->handles_mutex)
 		{
 			handle = minib_find_handle(&proc->handles_by_nr,
-						   t->target);
+						   td->target);
 			if (!handle) {
 				result = -EINVAL;
 				goto out;
@@ -831,52 +825,49 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out_put_target;
 	}
 
-	t->target = (__u64)(uintptr_t)target->ptr;
+	td->target = (__u64)(uintptr_t)target->ptr;
 
-	if (t->size == 0)
-		t->buffer = 0;
+	if (td->size == 0)
+		td->buffer = 0;
 	else {
-		payload_src = u64_to_user_ptr(t->buffer);
-		if (!access_ok(untagged_addr(payload_src), t->size)) {
+		payload_src = u64_to_user_ptr(td->buffer);
+		if (!access_ok(untagged_addr(payload_src), td->size)) {
 			result = -EFAULT;
 			goto out_put_target;
 		}
 
-		payload_off = minib_alloc_payload(target_proc, t->size);
+		payload_off = minib_alloc_payload(target_proc, td->size);
 		if (payload_off < 0) {
 			result = payload_off;
 			goto out_put_target;
 		}
 
 		result = minib_copy_user_payload(target_proc, payload_off,
-						 payload_src, t->size);
+						 payload_src, td->size);
 		if (result)
 			goto out_put_target;
-		t->buffer = payload_off;
+		td->buffer = payload_off;
 
-		result = minib_translate_transaction(thread, target_proc, t);
+		result = minib_translate_transaction(thread, target_proc, td);
 		if (result)
 			goto out_put_target;
 		// TODO copy offsets into target memory.
 	}
 
 	// TODO set these values at target side when it handles the todo.
-	t->sender_euid = from_kuid_munged(current_user_ns(), euid);
-	t->sender_pid = pid_nr(thread->proc->pid);
+	td->sender_euid = from_kuid_munged(current_user_ns(), euid);
+	td->sender_pid = pid_nr(thread->proc->pid);
 
-	scoped_guard(mutex, &target_proc->todos_mutex)
-	{
-		if (target_proc->nr_todos >= MINIB_MAX_TODOS) {
-			result = -EBUSY;
-			goto out_put_target;
-		}
-
-		list_add_tail(&todo->node, &target_proc->todos);
-		target_proc->nr_todos += 1;
-	}
-
+	result = minib_todos_enqueue(&target_proc->todos, target_todo);
+	if (result)
+		goto out_put_target;
+	target_todo = NULL;
 	wake_up_interruptible(&target_proc->rq);
 
+	todo->cmd = MBR_TRANSACTION_COMPLETE;
+	result = minib_todos_enqueue(&thread->todos, todo);
+	if (result)
+		goto out_put_target;
 	todo = NULL;
 
 out_put_target:
@@ -884,6 +875,7 @@ out_put_target:
 	minib_put_proc(target_proc);
 out:
 	kfree(todo);
+	kfree(target_todo);
 	return result;
 }
 
@@ -919,7 +911,8 @@ static void minib_return_from_looper(struct minib_thread *thread)
 static inline bool minib_has_work(struct minib_thread *thread)
 {
 	return !minib_proc_is_alive(thread->proc) ||
-	       READ_ONCE(thread->proc->nr_todos) > 0 ||
+	       READ_ONCE(thread->todos.items) > 0 ||
+	       READ_ONCE(thread->proc->todos.items) > 0 ||
 	       READ_ONCE(thread->return_from_looper);
 }
 
@@ -934,39 +927,6 @@ static int minib_park(struct minib_thread *thread)
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
 	return result;
-}
-
-static int minib_do_work(struct minib_thread *thread, void __user *rbuf)
-{
-	struct minib_todo *todo = NULL;
-
-	scoped_guard(mutex, &thread->proc->todos_mutex)
-	{
-		if (thread->proc->nr_todos) {
-			todo = list_first_entry(&thread->proc->todos,
-						struct minib_todo, node);
-			list_del(&todo->node);
-			thread->proc->nr_todos--;
-		}
-	}
-
-	if (!todo)
-		return -MINIB_ERR_NO_WORK;
-
-	// TODO set pid and euid.
-	// TODO clean payload of todo.
-
-	if (copy_to_user(rbuf, &todo->transaction, sizeof(todo->transaction))) {
-		scoped_guard(mutex, &thread->proc->todos_mutex)
-		{
-			list_add(&todo->node, &thread->proc->todos);
-			thread->proc->nr_todos++;
-		}
-		return -EFAULT;
-	}
-
-	kfree(todo);
-	return 0;
 }
 
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
@@ -995,6 +955,43 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 		xa_erase(&p->alloc_sizes, off);
 	}
 	return result;
+}
+
+static int minib_do_work(struct minib_thread *thread, void __user *rbuf,
+			 u32 *out_size)
+{
+	struct minib_todo *todo = NULL;
+	u32 cmd_size;
+	bool thread_todo = true;
+
+	todo = minib_todos_dequeue(&thread->todos);
+	if (!todo) {
+		todo = minib_todos_dequeue(&thread->proc->todos);
+		thread_todo = false;
+	}
+	if (!todo)
+		return -MINIB_ERR_NO_WORK;
+
+	// TODO set pid and euid.
+	// TODO clean payload of todo.
+	cmd_size = _IOC_SIZE(todo->cmd);
+	if (copy_to_user(rbuf, &todo->cmd, sizeof(todo->cmd)))
+		goto undo_fault;
+
+	if (cmd_size &&
+	    copy_to_user(rbuf + sizeof(todo->cmd), &todo->data, cmd_size))
+		goto undo_fault;
+
+	*out_size = sizeof(todo->cmd) + cmd_size;
+	kfree(todo);
+	return 0;
+
+undo_fault:
+	if (thread_todo)
+		minib_todos_enqueue_first_nocheck(&thread->todos, todo);
+	else
+		minib_todos_enqueue_first_nocheck(&thread->proc->todos, todo);
+	return -EFAULT;
 }
 
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
@@ -1065,27 +1062,25 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 	}
 
 	if (rsize > 0) {
-		// TODO handle waiting for reply.
 		wr.read_consumed = 0;
 		rbuf = u64_to_user_ptr(wr.read_buffer);
 
 		if (thread->looper) {
-			cmd = MBR_TRANSACTION;
-			cmd_size = _IOC_SIZE(cmd);
-			if (wr.read_consumed + sizeof(cmd) + cmd_size > rsize)
+			if (wr.read_consumed + sizeof(cmd) > rsize)
 				goto out_copy_wr;
 			result = minib_park(thread);
 			if (result)
 				goto out_copy_wr;
-			if (copy_to_user(rbuf, &cmd, sizeof(cmd)))
-				return -EFAULT;
-			result = minib_do_work(thread, rbuf + sizeof(cmd));
-			if (!result)
-				wr.read_consumed += sizeof(cmd) + cmd_size;
-			if (result == -MINIB_ERR_NO_WORK)
-				result = 0;
-			if (result)
+		}
+
+		while (wr.read_consumed < rsize) {
+			result = minib_do_work(thread, rbuf, &cmd_size);
+			if (result) {
+				if (result == -MINIB_ERR_NO_WORK)
+					result = 0;
 				goto out_copy_wr;
+			}
+			wr.read_consumed += cmd_size;
 		}
 	}
 
@@ -1121,9 +1116,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
 	mutex_init(&proc->threads_mutex);
 	proc->rb_threads = RB_ROOT;
-	mutex_init(&proc->todos_mutex);
-	INIT_LIST_HEAD(&proc->todos);
-	proc->nr_todos = 0;
+	minib_todos_init(&proc->todos, MINIB_MAX_TODOS);
 	init_waitqueue_head(&proc->rq);
 	mutex_init(&proc->objects_mutex);
 	proc->objects = RB_ROOT;

@@ -15,6 +15,7 @@
 
 #include "rb_pid.h"
 #include "rb_u64.h"
+#include "todos.h"
 
 /*
  * Mutexes order:
@@ -22,10 +23,13 @@
  * * never nest locking two minib_proc mutexes
  * * minib_context mutexes before minib_proc mutexes
  * * minib_context and minib_proc mutexes before
+ *   minib_thread mutexes
+ * * minib_context and minib_proc mutexes before
  *   minib_object mutex
  */
 
 #define MINIB_MAX_TODOS 1024
+#define MINIB_MAX_THREAD_TODOS 128
 #define MINIB_MAX_OBJECTS 1024
 
 #define MINIB_MMAP_MAX_SIZE (1UL << 20)
@@ -41,10 +45,7 @@ struct minib_proc {
 	struct mutex threads_mutex;
 	struct rb_root rb_threads;
 
-	struct mutex todos_mutex;
-	struct list_head todos;
-	u32 nr_todos;
-
+	struct minib_todos_queue todos;
 	wait_queue_head_t rq;
 
 	struct mutex objects_mutex;
@@ -67,18 +68,25 @@ struct minib_proc {
 };
 
 struct minib_thread {
-	struct minib_proc *proc;
 	struct minib_pid_node node;
 	struct pid *tid;
 	struct kref refcount;
+
+	struct minib_proc *proc;
+
 	bool looper;
 	bool parked;
 	bool return_from_looper;
+
+	struct minib_todos_queue todos;
 };
 
 struct minib_todo {
 	struct list_head node;
-	struct minib_transaction_data transaction;
+	u32 cmd;
+	union {
+		struct minib_transaction_data transaction;
+	} data;
 };
 
 struct minib_object {

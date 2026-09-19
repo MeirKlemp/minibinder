@@ -96,4 +96,5 @@ struct minib_free_buffer {
 #define MBC_FREE_BUFFER _IOW(MINIB_WRITE_MAGIC, 4, struct minib_free_buffer)
 
 #define MBR_TRANSACTION _IOR(MINIB_READ_MAGIC, 0, struct minib_transaction_data)
+#define MBR_TRANSACTION_COMPLETE _IO(MINIB_READ_MAGIC, 1)
 #endif
