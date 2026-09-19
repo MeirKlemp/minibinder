@@ -40,6 +40,7 @@ struct minib_object_ref {
 	enum minib_object_ref_type type;
 	__u32 __pad;
 };
+#define MINIB_OBJECT_REF_ALIGNMENT 8
 
 struct minib_set_ctx_manager {
 	struct minib_object_ref object;

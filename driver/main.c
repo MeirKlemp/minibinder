@@ -20,6 +20,7 @@
 #include <linux/uaccess.h>
 
 #include <uapi/minibinder.h>
+#include <uapi/minibinder_flags.h>
 
 #include "types.h"
 #include "rb_pid.h"
@@ -575,7 +576,7 @@ static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
 
 	for (i = (off >> PAGE_SHIFT); i <= last; i++) {
 		if (proc->pages[i])
-			break;
+			continue;
 		proc->pages[i] = alloc_page(GFP_HIGHUSER | __GFP_ZERO);
 		if (!proc->pages[i])
 			return -ENOMEM;
@@ -647,7 +648,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				       struct minib_transaction_data *t)
 {
 	struct minib_proc *proc = thread->proc;
-	struct minib_object_ref *obj_ref = NULL;
+	struct minib_object_ref obj_ref;
 	struct minib_handle *handle = NULL;
 	struct minib_object *obj = NULL, *release_obj = NULL;
 	struct page *page = NULL;
@@ -671,30 +672,45 @@ static int minib_translate_transaction(struct minib_thread *thread,
 
 	for (i = 0; i < t->nr_offsets; i++) {
 		offset = offsets[i];
-		if (offset + sizeof(*obj_ref) > t->size) {
+		if (offset + sizeof(obj_ref) > t->size) {
+			result = -EINVAL;
+			goto out;
+		}
+		if (offset % MINIB_OBJECT_REF_ALIGNMENT != 0) {
 			result = -EINVAL;
 			goto out;
 		}
 
 		offset += t->buffer;
+		if (offset_in_page(offset) + sizeof(obj_ref) > PAGE_SIZE) {
+			// TODO vmalloc pages so this won't be a problem.
+			result = -EINVAL;
+			goto out;
+		}
 		page = target->pages[offset >> PAGE_SHIFT];
-		obj_ref = (struct minib_object_ref *)(page_address(page) +
-						      offset_in_page(offset));
+		if (!page) {
+			result = -EFAULT;
+			goto out;
+		}
 
-		switch (obj_ref->type) {
+		memcpy(&obj_ref, page_address(page) + offset_in_page(offset),
+		       sizeof(obj_ref));
+
+		switch (obj_ref.type) {
 		case MINIB_PTR: {
 			result = minib_create_object(&obj, thread->proc,
-						     obj_ref->ptr);
+						     obj_ref.ptr);
 			if (result)
 				goto out;
 			result = minib_create_handle(&handle, target, obj);
 			if (result)
 				goto out;
-			obj_ref->handle = handle->nr;
+			obj_ref.handle = handle->nr;
+			obj_ref.type = MINIB_HANDLE;
 			break;
 		}
 		case MINIB_HANDLE: {
-			if (obj_ref->handle == 0) {
+			if (obj_ref.handle == 0) {
 				obj = minib_ctx_manager_get();
 				if (!obj) {
 					result = -EINVAL;
@@ -706,7 +722,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				{
 					handle = minib_find_handle(
 						&proc->handles_by_nr,
-						obj_ref->handle);
+						obj_ref.handle);
 				}
 				if (!handle ||
 				    !minib_object_is_alive(handle->ref)) {
@@ -720,14 +736,16 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			{
 				ref_of_target = target == obj->proc;
 			}
-			if (ref_of_target)
-				obj_ref->ptr = (u64)(uintptr_t)obj->ptr;
-			else if (obj_ref->handle != 0) {
+			if (ref_of_target) {
+				obj_ref.ptr = (u64)(uintptr_t)obj->ptr;
+				obj_ref.type = MINIB_PTR;
+			} else if (obj_ref.handle != 0) {
 				result = minib_create_handle(&handle, target,
 							     handle->ref);
 				if (result)
 					goto out;
-				obj_ref->handle = handle->nr;
+				obj_ref.handle = handle->nr;
+				obj_ref.type = MINIB_HANDLE;
 			}
 			minib_put_object(release_obj);
 			break;
@@ -736,6 +754,9 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			result = -EINVAL;
 			goto out;
 		}
+
+		memcpy(page_address(page) + offset_in_page(offset), &obj_ref,
+		       sizeof(obj_ref));
 	}
 
 out:
@@ -836,6 +857,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 		result = minib_translate_transaction(thread, target_proc, t);
 		if (result)
 			goto out_put_target;
+		// TODO copy offsets into target memory.
 	}
 
 	// TODO set these values at target side when it handles the todo.
@@ -928,20 +950,22 @@ static int minib_do_work(struct minib_thread *thread, void __user *rbuf)
 		}
 	}
 
-	if (todo) {
-		// TODO set pid and euid.
-		// TODO clean payload of todo.
-		if (copy_to_user(rbuf, &todo->transaction,
-				 sizeof(todo->transaction))) {
-			scoped_guard(mutex, &thread->proc->todos_mutex)
-			{
-				list_add(&thread->proc->todos, &todo->node);
-				thread->proc->nr_todos++;
-			}
-			return -EFAULT;
+	if (!todo)
+		return -MINIB_ERR_NO_WORK;
+
+	// TODO set pid and euid.
+	// TODO clean payload of todo.
+
+	if (copy_to_user(rbuf, &todo->transaction, sizeof(todo->transaction))) {
+		scoped_guard(mutex, &thread->proc->todos_mutex)
+		{
+			list_add(&todo->node, &thread->proc->todos);
+			thread->proc->nr_todos++;
 		}
+		return -EFAULT;
 	}
 
+	kfree(todo);
 	return 0;
 }
 
@@ -961,6 +985,8 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 	scoped_guard(mutex, &p->mmap_mutex)
 	{
 		entry = xa_load(&p->alloc_sizes, off);
+		if (!entry)
+			return -EINVAL;
 		result = xa_err(entry);
 		if (result)
 			return result;
@@ -1054,9 +1080,12 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			if (copy_to_user(rbuf, &cmd, sizeof(cmd)))
 				return -EFAULT;
 			result = minib_do_work(thread, rbuf + sizeof(cmd));
+			if (!result)
+				wr.read_consumed += sizeof(cmd) + cmd_size;
+			if (result == -MINIB_ERR_NO_WORK)
+				result = 0;
 			if (result)
 				goto out_copy_wr;
-			wr.read_consumed += sizeof(cmd) + cmd_size;
 		}
 	}
 

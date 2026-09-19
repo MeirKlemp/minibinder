@@ -95,7 +95,8 @@ int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *obj) {
 int minib_transact(struct minib_driver *d, struct minib_ref ref,
                    struct minib_transaction *t, struct minib_data *reply) {
     struct minib_transaction_data td;
-    size_t write_size = sizeof(td) + 4;
+    uint32_t cmd = MBC_TRANSACTION;
+    size_t write_size = sizeof(cmd) + sizeof(td);
     char write_buffer[write_size], read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
 
     memset(&td, 0, sizeof(td));
@@ -106,8 +107,8 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     td.offsets = (__aligned_u64)(uintptr_t)t->data.offsets;
     td.nr_offsets = (__aligned_u64)t->data.nr_offsets;
 
-    *(uint32_t *)write_buffer = MBC_TRANSACTION;
-    memcpy(write_buffer + 4, &td, sizeof(td));
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    memcpy(write_buffer + sizeof(cmd), &td, sizeof(td));
 
     struct minib_write_read wr = {
         .write_size = write_size,
@@ -148,11 +149,12 @@ int minib_create_thread_pool(struct minib_driver *d) {
 
 static int minib_free_buffer(struct minib_driver *d, uint64_t buffer) {
     struct minib_free_buffer fb = { .buffer = buffer };
-    size_t write_size = sizeof(fb) + 4;
+    uint32_t cmd = MBC_FREE_BUFFER;
+    size_t write_size = sizeof(cmd) + sizeof(fb);
     char write_buffer[write_size];
 
-    *(uint32_t *)write_buffer = MBC_FREE_BUFFER;
-    memcpy(write_buffer + 4, &fb, sizeof(fb));
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    memcpy(write_buffer + sizeof(cmd), &fb, sizeof(fb));
 
     struct minib_write_read wr = {
         .write_size = write_size,
@@ -173,6 +175,7 @@ static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
     memcpy(&td, buffer, sizeof(td));
 
     struct minib_object *target = (struct minib_object *)(uintptr_t)td.target;
+    // TODO get offsets from td, so receiver can see handles and objects.
     struct minib_data data = {
         .buf = d->base + td.buffer,
         .size = td.size,
@@ -225,7 +228,7 @@ int minib_join_thread_pool(struct minib_driver *d) {
         while (read < wr.read_consumed) {
             if (read + sizeof(cmd) > wr.read_consumed)
                 break;
-            memcpy(&cmd, read_buffer, sizeof(cmd));
+            memcpy(&cmd, read_buffer + read, sizeof(cmd));
             if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
                 break;
             cmd_size = _IOC_SIZE(cmd);
@@ -328,6 +331,7 @@ const char *minib_strerror(int err) {
 
     switch (e) {
     case MINIB_ERR_ABI_MISMATCH: return "driver ABI version mismatch";
+    case MINIB_ERR_NO_WORK:      return "no work";
     default:                     return "unknown libminibinder error";
     }
 }

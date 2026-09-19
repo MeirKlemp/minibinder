@@ -11,6 +11,8 @@ extern "C" {
 #include <stdbool.h>
 #include <pthread.h>
 
+#include <uapi/minibinder_flags.h>
+
 #define MINIB_API __attribute__((visibility("default")))
 
 #define MINIB_THREAD_POOL_SIZE 15
@@ -98,11 +100,6 @@ MINIB_API int minib_write_ref(struct minib_data *data, struct minib_ref ref,
 
 MINIB_API int minib_write_string(struct minib_data *data, const char *str,
                                  uint32_t size, uint32_t offset);
-
-#define MINIB_ERR_BASE 6000
-enum {
-    MINIB_ERR_ABI_MISMATCH = MINIB_ERR_BASE,
-};
 
 MINIB_API const char *minib_strerror(int err);
 
