@@ -8,8 +8,10 @@
 #include <string.h>
 
 static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
-    printf("transaction with code %u from (%u,%u)\n", t->code, t->sender_pid,
-           t->sender_euid);
+    printf("service_manager: transaction with code %u from %u:%u, size=%lu, "
+           "offsets=%lu\n",
+           t->code, t->sender_euid, t->sender_pid, t->data.size,
+           t->data.nr_offsets);
 
     size_t reply_size = t->data.size;
     void *reply_buf = malloc(reply_size);

@@ -77,6 +77,7 @@ struct minib_transaction_data {
 	__u32 sender_pid;
 	__u32 sender_euid;
 };
+#define MINIB_SIZEOF_OFFSET sizeof(__u32)
 
 struct minib_free_buffer {
 	__aligned_u64 buffer;

@@ -175,12 +175,11 @@ static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
     memcpy(&td, buffer, sizeof(td));
 
     struct minib_object *target = (struct minib_object *)(uintptr_t)td.target;
-    // TODO get offsets from td, so receiver can see handles and objects.
     struct minib_data data = {
-        .buf = d->base + td.buffer,
+        .buf = td.size ? (d->base + td.buffer) : NULL,
         .size = td.size,
-        .offsets = NULL,
-        .nr_offsets = 0,
+        .offsets = td.nr_offsets ? (d->base + td.offsets) : NULL,
+        .nr_offsets = td.nr_offsets,
         .release = NULL,
     };
     struct minib_data reply = {

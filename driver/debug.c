@@ -66,10 +66,10 @@ static int minib_print_todos(struct seq_file *s, struct minib_todos_queue *t,
 				td = &e->data.transaction;
 				seq_printf(
 					s,
-					": target=0x%p code=%u size=%u sender pid=%u euid=%u\n",
+					": target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u\n",
 					u64_to_user_ptr(td->target), td->code,
-					td->size, td->sender_pid,
-					td->sender_euid);
+					td->sender_pid, td->sender_euid,
+					td->size, td->nr_offsets);
 				break;
 			}
 			case MBR_TRANSACTION_COMPLETE: {
@@ -212,7 +212,7 @@ static int minib_print_procs(struct seq_file *s)
 			e = rb_entry(node, struct minib_pid_node, rb);
 			p = container_of(e, struct minib_proc, node);
 
-			seq_indent(s, indent++);
+			seq_indent(s, indent);
 			seq_printf(s, "%u:", pid_nr(p->pid));
 			if (minib_proc_is_alive(p))
 				seq_puts(s, " alive");
@@ -222,11 +222,11 @@ static int minib_print_procs(struct seq_file *s)
 				seq_puts(s, " ctx");
 			seq_printf(s, " ref=%u\n", kref_read(&p->refcount));
 
-			minib_print_mmap(s, p, indent);
-			minib_print_threads(s, p, indent);
-			minib_print_objects(s, p, indent);
-			minib_print_handles(s, p, ctx_manager_obj, indent);
-			minib_print_todos(s, &p->todos, indent);
+			minib_print_mmap(s, p, indent + 1);
+			minib_print_threads(s, p, indent + 1);
+			minib_print_objects(s, p, indent + 1);
+			minib_print_handles(s, p, ctx_manager_obj, indent + 1);
+			minib_print_todos(s, &p->todos, indent + 1);
 		}
 	}
 
