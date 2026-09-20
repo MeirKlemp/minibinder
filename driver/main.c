@@ -62,6 +62,22 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
+static void minib_clear_thread_proc(struct minib_thread *thread)
+{
+	if (!thread)
+		return;
+	guard(spinlock)(&thread->proc_lock);
+	thread->proc = NULL;
+}
+
+static void minib_clear_object_proc(struct minib_object *obj)
+{
+	if (!obj)
+		return;
+	guard(spinlock)(&obj->proc_lock);
+	obj->proc = NULL;
+}
+
 static void minib_free_handle(struct minib_handle *h)
 {
 	if (h) {
@@ -72,16 +88,13 @@ static void minib_free_handle(struct minib_handle *h)
 
 static void minib_clear_threads(struct minib_proc *proc)
 {
-	struct rb_root *tree = &proc->rb_threads;
+	struct rb_root *tree = &proc->threads;
 	struct minib_pid_node *node, *tmp;
 	struct minib_thread *thread;
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		thread = container_of(node, struct minib_thread, node);
-		scoped_guard(spinlock, &thread->proc_lock)
-		{
-			thread->proc = NULL;
-		}
+		minib_clear_thread_proc(thread);
 		minib_put_thread(thread);
 	}
 
@@ -96,10 +109,7 @@ static void minib_clear_objects(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, tree, rb) {
 		obj = container_of(node, struct minib_object, node);
-		scoped_guard(spinlock, &obj->proc_lock)
-		{
-			obj->proc = NULL;
-		}
+		minib_clear_object_proc(obj);
 		minib_put_object(obj);
 	}
 
@@ -259,6 +269,7 @@ static void minib_insert_thread(struct rb_root *tree,
 		// Stale minib_thread, take its spot and free it.
 		old_thread = container_of(old, struct minib_thread, node);
 		minib_pid_replace(tree, old, &thread->node);
+		minib_clear_thread_proc(old_thread);
 		minib_put_thread(old_thread);
 	}
 }
@@ -284,10 +295,9 @@ static int minib_current_thread(struct minib_proc *proc,
 	guard(mutex)(&proc->threads_mutex);
 	int result = 0;
 	struct pid *tid = get_pid(task_pid(current));
-	*thread = minib_find_thread(&proc->rb_threads, tid);
+	*thread = minib_find_thread(&proc->threads, tid);
 
 	if (!*thread) {
-		// TODO create a freelist of minib threads.
 		struct minib_thread *t =
 			kzalloc_obj(struct minib_thread, GFP_KERNEL);
 		if (!t) {
@@ -303,7 +313,7 @@ static int minib_current_thread(struct minib_proc *proc,
 		spin_lock_init(&t->proc_lock);
 		minib_pid_node_init(&t->node, pid_nr(tid));
 		minib_todos_init(&t->todos, MINIB_MAX_THREAD_TODOS);
-		minib_insert_thread(&proc->rb_threads, t);
+		minib_insert_thread(&proc->threads, t);
 		*thread = t;
 	}
 
@@ -407,10 +417,7 @@ static int minib_create_object(struct minib_object **obj,
 
 	minib_insert_object(&proc->objects, o, &old);
 	if (old) {
-		scoped_guard(spinlock, &old->proc_lock)
-		{
-			old->proc = NULL;
-		}
+		minib_clear_object_proc(old);
 		minib_put_object(old);
 	}
 
@@ -921,7 +928,7 @@ static void minib_return_from_looper(struct minib_thread *thread)
 
 	scoped_guard(mutex, &thread->proc->threads_mutex)
 	{
-		for (node = rb_first(&thread->proc->rb_threads); node;
+		for (node = rb_first(&thread->proc->threads); node;
 		     node = rb_next(node)) {
 			e = rb_entry(node, struct minib_pid_node, rb);
 			t = container_of(e, struct minib_thread, node);
@@ -1182,7 +1189,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	atomic_set(&proc->is_alive, 1);
 	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
 	mutex_init(&proc->threads_mutex);
-	proc->rb_threads = RB_ROOT;
+	proc->threads = RB_ROOT;
 	minib_todos_init(&proc->todos, MINIB_MAX_TODOS);
 	init_waitqueue_head(&proc->rq);
 	mutex_init(&proc->objects_mutex);
@@ -1224,7 +1231,8 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 
 	scoped_guard(mutex, &proc->threads_mutex)
 	{
-		minib_pid_erase(&proc->rb_threads, &thread->node);
+		minib_pid_erase(&proc->threads, &thread->node);
+		minib_clear_thread_proc(thread);
 		minib_put_thread(thread);
 	}
 

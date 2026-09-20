@@ -96,8 +96,7 @@ static int minib_print_threads(struct seq_file *s, struct minib_proc *p,
 	seq_puts(s, "threads:\n");
 	scoped_guard(mutex, &p->threads_mutex)
 	{
-		for (node = rb_first(&p->rb_threads); node;
-		     node = rb_next(node)) {
+		for (node = rb_first(&p->threads); node; node = rb_next(node)) {
 			e = rb_entry(node, struct minib_pid_node, rb);
 			t = container_of(e, struct minib_thread, node);
 

@@ -29,6 +29,8 @@
  *   minib_object locks
  */
 
+// TODO create freelists for frequently created types here.
+
 #define MINIB_MAX_TODOS 1024
 #define MINIB_MAX_THREAD_TODOS 128
 #define MINIB_MAX_OBJECTS 1024
@@ -44,7 +46,7 @@ struct minib_proc {
 	atomic_t is_alive;
 
 	struct mutex threads_mutex;
-	struct rb_root rb_threads;
+	struct rb_root threads;
 
 	struct minib_todos_queue todos;
 	wait_queue_head_t rq;
