@@ -697,23 +697,59 @@ static int minib_copy_user_payload(struct minib_proc *target, unsigned long off,
 	return 0;
 }
 
-static long minib_copy_payload_to_target(struct minib_proc *target,
-					 void __user *src, u32 size)
+static int minib_free_alloc(struct minib_proc *p, unsigned long off)
 {
+	void *entry;
+	int result = 0;
+
+	scoped_guard(mutex, &p->mmap_mutex)
+	{
+		entry = xa_load(&p->alloc_sizes, off);
+		if (!entry)
+			return -EINVAL;
+		result = xa_err(entry);
+		if (result)
+			return result;
+		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
+			      xa_to_value(entry));
+		xa_erase(&p->alloc_sizes, off);
+	}
+	return result;
+}
+
+static long minib_copy_transaction_payload(struct minib_proc *proc,
+					   struct minib_transaction_data *td)
+{
+	void __user *buffer = NULL, __user *offsets = NULL;
+	u32 buffer_size = td->size,
+	    offsets_size = td->nr_offsets * MINIB_SIZEOF_OFFSET;
 	unsigned long off = 0;
 	int result = 0;
 
-	if (!access_ok(untagged_addr(src), size))
+	buffer = u64_to_user_ptr(td->buffer);
+	if (!access_ok(untagged_addr(buffer), buffer_size))
+		return -EFAULT;
+	offsets = u64_to_user_ptr(td->offsets);
+	if (!access_ok(untagged_addr(offsets), offsets_size))
 		return -EFAULT;
 
-	off = minib_alloc_payload(target, size);
+	off = minib_alloc_payload(proc, buffer_size + offsets_size);
 	if (off < 0)
 		return off;
 
-	result = minib_copy_user_payload(target, off, src, size);
+	result = minib_copy_user_payload(proc, off, buffer, buffer_size);
 	if (result)
-		return result;
+		goto out_free_alloc;
+
+	result = minib_copy_user_payload(proc, off + buffer_size, offsets,
+					 offsets_size);
+	if (result)
+		goto out_free_alloc;
 	return off;
+
+out_free_alloc:
+	minib_free_alloc(proc, off);
+	return result;
 }
 
 // translates transaction objects and handles from one proc to another.
@@ -828,7 +864,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_proc *target_proc = NULL, *proc = thread->proc;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
-	unsigned long payload_off = 0, offsets_off;
+	unsigned long off = 0;
 	int result = 0;
 
 	if (!minib_todos_can_enqueue(&thread->todos)) {
@@ -913,28 +949,18 @@ static int minib_write_transaction(struct minib_thread *thread,
 		td->offsets = 0;
 		td->nr_offsets = 0;
 	} else {
-		offsets_off = minib_copy_payload_to_target(
-			target_proc, u64_to_user_ptr(td->offsets),
-			td->nr_offsets * MINIB_SIZEOF_OFFSET);
-		if (offsets_off < 0) {
-			result = offsets_off;
+		off = minib_copy_transaction_payload(target_proc, td);
+		if (off < 0) {
+			result = off;
 			goto out_put_target;
 		}
-		td->offsets = offsets_off;
 
-		payload_off = minib_copy_payload_to_target(
-			target_proc, u64_to_user_ptr(td->buffer), td->size);
-		if (payload_off < 0) {
-			result = payload_off;
-			goto out_put_target;
-		}
-		td->buffer = payload_off;
+		td->buffer = off;
+		td->offsets = off + td->size;
 
 		result = minib_translate_transaction(thread, target_proc, td);
 		if (result)
-			goto out_put_target;
-
-		// TODO free allocated payloads on failure.
+			goto out_free_alloc;
 	}
 
 	td->sender_euid = 0;
@@ -942,19 +968,20 @@ static int minib_write_transaction(struct minib_thread *thread,
 
 	result = minib_todos_enqueue(&target_proc->todos, target_todo);
 	if (result)
-		goto out_put_target;
+		goto out_free_alloc;
 	target_todo = NULL;
 	wake_up_interruptible(&target_proc->rq);
 
 	todo->cmd = MBR_TRANSACTION_COMPLETE;
 	result = minib_todos_enqueue(&thread->todos, todo);
 	if (result)
-		goto out_put_target;
-	todo = NULL;
+		goto out_free_alloc;
 
 	minib_thread_push_stack(thread, transaction, from);
-	transaction = NULL;
+	return result;
 
+out_free_alloc:
+	minib_free_alloc(target_proc, off);
 out_put_target:
 	minib_put_object(target);
 	minib_put_proc(target_proc);
@@ -1018,32 +1045,16 @@ static int minib_park(struct minib_thread *thread)
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 {
 	// TODO free only transactions beloging to current thread.
-	// TODO free transaction offsets.
 
-	struct minib_proc *p = thread->proc;
 	struct minib_free_buffer fb;
 	unsigned long off;
-	void *entry;
-	int result = 0;
 
 	if (copy_from_user(&fb, buf, sizeof(fb)))
 		return -EFAULT;
 
 	off = fb.buffer;
 
-	scoped_guard(mutex, &p->mmap_mutex)
-	{
-		entry = xa_load(&p->alloc_sizes, off);
-		if (!entry)
-			return -EINVAL;
-		result = xa_err(entry);
-		if (result)
-			return result;
-		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      xa_to_value(entry));
-		xa_erase(&p->alloc_sizes, off);
-	}
-	return result;
+	return minib_free_alloc(thread->proc, off);
 }
 
 static int minib_do_work(struct minib_thread *thread,
