@@ -22,6 +22,11 @@ static inline void minib_todos_init(struct minib_todos_queue *todos, u32 max)
 	todos->max = max;
 }
 
+static inline bool minib_todos_can_enqueue(struct minib_todos_queue *todos)
+{
+	return todos && todos->items < todos->max;
+}
+
 void minib_todos_clear(struct minib_todos_queue *todos);
 int minib_todos_enqueue(struct minib_todos_queue *todos,
 			struct minib_todo *todo);

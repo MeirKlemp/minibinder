@@ -11,28 +11,24 @@ static void seq_indent(struct seq_file *s, int indent)
 		seq_putc(s, '\t');
 }
 
-static int minib_print_mmap(struct seq_file *s, struct minib_proc *p,
-			    int indent)
+static void minib_print_mmap(struct seq_file *s, struct minib_proc *p,
+			     int indent)
 {
 	seq_indent(s, indent++);
 	seq_puts(s, "memory:\n");
-	scoped_guard(mutex, &p->mmap_mutex)
-	{
-		seq_indent(s, indent);
-		seq_printf(s, "mmap size: %u\n", p->mmap_size);
-		seq_indent(s, indent);
-		seq_printf(s, "allocated pages: %u\n", p->allocated_pages);
-		seq_indent(s, indent);
-		seq_printf(s, "allocated bytes: %lu\n",
-			   p->allocated_pages * PAGE_SIZE);
-		seq_indent(s, indent);
-		seq_printf(s, "gen pool size: %lu\n",
-			   gen_pool_size(p->mmap_pool));
-		seq_indent(s, indent);
-		seq_printf(s, "gen pool avail: %lu\n",
-			   gen_pool_avail(p->mmap_pool));
-	}
-	return 0;
+
+	guard(mutex)(&p->mmap_mutex);
+
+	seq_indent(s, indent);
+	seq_printf(s, "mmap size: %u\n", p->mmap_size);
+	seq_indent(s, indent);
+	seq_printf(s, "allocated pages: %u\n", p->allocated_pages);
+	seq_indent(s, indent);
+	seq_printf(s, "allocated bytes: %lu\n", p->allocated_pages * PAGE_SIZE);
+	seq_indent(s, indent);
+	seq_printf(s, "gen pool size: %lu\n", gen_pool_size(p->mmap_pool));
+	seq_indent(s, indent);
+	seq_printf(s, "gen pool avail: %lu\n", gen_pool_avail(p->mmap_pool));
 }
 
 static const char *minib_cmdstr(u32 cmd)
@@ -47,46 +43,82 @@ static const char *minib_cmdstr(u32 cmd)
 	}
 }
 
-static int minib_print_todos(struct seq_file *s, struct minib_todos_queue *t,
-			     int indent)
+static void minib_print_transaction(struct seq_file *s,
+				    struct minib_transaction *t)
 {
-	struct minib_todo *e;
-	struct minib_transaction_data *td;
-
-	scoped_guard(spinlock, &t->lock)
-	{
-		seq_indent(s, indent);
-		seq_printf(s, "todos (%u):\n", t->items);
-		list_for_each_entry(e, &t->head, node) {
-			seq_indent(s, indent + 1);
-			seq_puts(s, minib_cmdstr(e->cmd));
-			switch (e->cmd) {
-			case MBR_TRANSACTION: {
-				// TODO get pid and euid from sender
-				td = &e->data.transaction;
-				seq_printf(
-					s,
-					": target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u\n",
-					u64_to_user_ptr(td->target), td->code,
-					td->sender_pid, td->sender_euid,
-					td->size, td->nr_offsets);
-				break;
-			}
-			case MBR_TRANSACTION_COMPLETE: {
-				seq_puts(s, "\n");
-				break;
-			}
-			default:
-				seq_printf(s, ": cmd=0x%0X\n", e->cmd);
-				break;
-			}
-		}
+	seq_puts(s, "from=");
+	if (!minib_thread_is_alive(t->from))
+		seq_puts(s, "dead:");
+	seq_printf(s, "%u to=", pid_nr(t->from->tid));
+	if (!t->to)
+		seq_puts(s, "null");
+	else {
+		if (!minib_thread_is_alive(t->to))
+			seq_puts(s, "dead:");
+		seq_printf(s, "%u", pid_nr(t->to->tid));
 	}
-	return 0;
+
+	seq_printf(
+		s,
+		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u\n",
+		u64_to_user_ptr(t->data.target), t->data.code,
+		t->data.sender_pid, t->data.sender_euid, t->data.size,
+		t->data.nr_offsets);
 }
 
-static int minib_print_threads(struct seq_file *s, struct minib_proc *p,
-			       int indent)
+static void minib_print_todos(struct seq_file *s,
+			      struct minib_todos_queue *todos, int indent)
+{
+	struct minib_todo *e;
+	struct minib_transaction *t;
+
+	guard(spinlock)(&todos->lock);
+
+	seq_indent(s, indent);
+	seq_printf(s, "todos (%u):\n", todos->items);
+	list_for_each_entry(e, &todos->head, node) {
+		seq_indent(s, indent + 1);
+		seq_puts(s, minib_cmdstr(e->cmd));
+		switch (e->cmd) {
+		case MBR_TRANSACTION: {
+			t = e->transaction;
+			seq_puts(s, ": ");
+			minib_print_transaction(s, t);
+			break;
+		}
+		case MBR_TRANSACTION_COMPLETE: {
+			seq_puts(s, "\n");
+			break;
+		}
+		default:
+			seq_printf(s, ": cmd=0x%0X\n", e->cmd);
+			break;
+		}
+	}
+}
+
+static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
+			      int indent)
+{
+	struct minib_transaction *t;
+
+	guard(mutex)(&thread->ts_mutex);
+
+	seq_indent(s, indent);
+	seq_printf(s, "stack (%u):\n", thread->nr_transactions);
+	for (t = thread->transaction_stack; t != NULL;) {
+		seq_indent(s, indent + 1);
+		minib_print_transaction(s, t);
+
+		if (t->from == thread)
+			t = t->from_parent;
+		else
+			t = t->to_parent;
+	}
+}
+
+static void minib_print_threads(struct seq_file *s, struct minib_proc *p,
+				int indent)
 {
 	struct rb_node *node;
 	struct minib_pid_node *e;
@@ -94,28 +126,29 @@ static int minib_print_threads(struct seq_file *s, struct minib_proc *p,
 
 	seq_indent(s, indent);
 	seq_puts(s, "threads:\n");
-	scoped_guard(mutex, &p->threads_mutex)
-	{
-		for (node = rb_first(&p->threads); node; node = rb_next(node)) {
-			e = rb_entry(node, struct minib_pid_node, rb);
-			t = container_of(e, struct minib_thread, node);
 
-			seq_indent(s, indent + 1);
-			seq_printf(s, "%u:", pid_nr(t->tid));
-			if (t->looper)
-				seq_puts(s, " looper");
-			if (t->parked)
-				seq_puts(s, " parked");
-			seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
-			if (t->todos.items)
-				minib_print_todos(s, &t->todos, indent + 2);
-		}
+	guard(mutex)(&p->threads_mutex);
+
+	for (node = rb_first(&p->threads); node; node = rb_next(node)) {
+		e = rb_entry(node, struct minib_pid_node, rb);
+		t = container_of(e, struct minib_thread, node);
+
+		seq_indent(s, indent + 1);
+		seq_printf(s, "%u:", pid_nr(t->tid));
+		if (t->looper)
+			seq_puts(s, " looper");
+		if (t->parked)
+			seq_puts(s, " parked");
+		seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
+		if (t->todos.items)
+			minib_print_todos(s, &t->todos, indent + 2);
+		if (t->nr_transactions)
+			minib_print_stack(s, t, indent + 2);
 	}
-	return 0;
 }
 
-static int minib_print_objects(struct seq_file *s, struct minib_proc *p,
-			       int indent)
+static void minib_print_objects(struct seq_file *s, struct minib_proc *p,
+				int indent)
 {
 	struct rb_node *node;
 	struct minib_u64_node *e;
@@ -123,22 +156,22 @@ static int minib_print_objects(struct seq_file *s, struct minib_proc *p,
 
 	seq_indent(s, indent);
 	seq_puts(s, "objects:\n");
-	scoped_guard(mutex, &p->objects_mutex)
-	{
-		for (node = rb_first(&p->objects); node; node = rb_next(node)) {
-			e = rb_entry(node, struct minib_u64_node, rb);
-			o = container_of(e, struct minib_object, node);
 
-			seq_indent(s, indent + 1);
-			seq_printf(s, "0x%p: ref=%u\n", o->ptr,
-				   kref_read(&o->refcount));
-		}
+	guard(mutex)(&p->objects_mutex);
+
+	for (node = rb_first(&p->objects); node; node = rb_next(node)) {
+		e = rb_entry(node, struct minib_u64_node, rb);
+		o = container_of(e, struct minib_object, node);
+
+		seq_indent(s, indent + 1);
+		seq_printf(s, "0x%p: ref=%u\n", o->ptr,
+			   kref_read(&o->refcount));
 	}
-	return 0;
 }
 
-static int minib_print_handles(struct seq_file *s, struct minib_proc *p,
-			       struct minib_object *ctx_manager_obj, int indent)
+static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
+				struct minib_object *ctx_manager_obj,
+				int indent)
 {
 	struct rb_node *node;
 	struct minib_u64_node *e;
@@ -160,29 +193,25 @@ static int minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		minib_put_proc(obj_proc);
 	}
 
-	scoped_guard(mutex, &p->handles_mutex)
-	{
-		for (node = rb_first(&p->handles_by_nr); node;
-		     node = rb_next(node)) {
-			e = rb_entry(node, struct minib_u64_node, rb);
-			h = container_of(e, struct minib_handle, node_by_nr);
+	guard(mutex)(&p->handles_mutex);
 
-			seq_indent(s, indent + 1);
-			obj_proc = minib_object_try_get_proc(h->ref);
-			if (obj_proc)
-				seq_printf(s, "%llu: pid=%u object=0x%p\n",
-					   h->nr, pid_nr(obj_proc->pid),
-					   h->ref->ptr);
-			else
-				seq_printf(s, "%llu: dead object=0x%p\n", h->nr,
-					   h->ref->ptr);
-			minib_put_proc(obj_proc);
-		}
+	for (node = rb_first(&p->handles_by_nr); node; node = rb_next(node)) {
+		e = rb_entry(node, struct minib_u64_node, rb);
+		h = container_of(e, struct minib_handle, node_by_nr);
+
+		seq_indent(s, indent + 1);
+		obj_proc = minib_object_try_get_proc(h->ref);
+		if (obj_proc)
+			seq_printf(s, "%llu: pid=%u object=0x%p\n", h->nr,
+				   pid_nr(obj_proc->pid), h->ref->ptr);
+		else
+			seq_printf(s, "%llu: dead object=0x%p\n", h->nr,
+				   h->ref->ptr);
+		minib_put_proc(obj_proc);
 	}
-	return 0;
 }
 
-static int minib_print_procs(struct seq_file *s)
+static void minib_print_procs(struct seq_file *s)
 {
 	struct rb_node *node;
 	struct minib_pid_node *e;
@@ -232,7 +261,6 @@ static int minib_print_procs(struct seq_file *s)
 
 	minib_put_object(ctx_manager_obj);
 	minib_put_proc(ctx_manager_proc);
-	return 0;
 }
 
 static int minib_debug_show(struct seq_file *s, void *unused)

@@ -56,7 +56,5 @@ void minib_todo_free(struct minib_todo *todo)
 {
 	if (!todo)
 		return;
-	if (minib_cmd_with_trnc(todo->cmd))
-		minib_put_thread(todo->data.sender);
 	kfree(todo);
 }

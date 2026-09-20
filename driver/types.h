@@ -83,17 +83,26 @@ struct minib_thread {
 	bool return_from_looper;
 
 	struct minib_todos_queue todos;
+
+	struct mutex ts_mutex;
+	struct minib_transaction *transaction_stack;
+	u32 nr_transactions;
+};
+
+struct minib_transaction {
+	struct minib_transaction_data data;
+
+	struct minib_transaction *from_parent;
+	struct minib_thread *from;
+
+	struct minib_transaction *to_parent;
+	struct minib_thread *to;
 };
 
 struct minib_todo {
 	struct list_head node;
 	u32 cmd;
-	union {
-		struct {
-			struct minib_transaction_data transaction;
-			struct minib_thread *sender;
-		};
-	} data;
+	struct minib_transaction *transaction;
 };
 
 struct minib_object {
