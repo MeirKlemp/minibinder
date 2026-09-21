@@ -38,6 +38,8 @@ static const char *minib_cmdstr(u32 cmd)
 		return "MBR_TRANSACTION";
 	case MBR_TRANSACTION_COMPLETE:
 		return "MBR_TRANSACTION_COMPLETE";
+	case MBR_REPLY:
+		return "MBR_REPLY";
 	default:
 		return "MBR_UNKNOWN";
 	}
@@ -94,7 +96,8 @@ static void minib_print_todos(struct seq_file *s,
 		seq_indent(s, indent + 1);
 		seq_puts(s, minib_cmdstr(e->cmd));
 		switch (e->cmd) {
-		case MBR_TRANSACTION: {
+		case MBR_TRANSACTION:
+		case MBR_REPLY: {
 			t = e->transaction;
 			seq_puts(s, ": ");
 			minib_print_transaction(s, t);

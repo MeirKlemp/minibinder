@@ -95,8 +95,10 @@ struct minib_free_buffer {
 #define MBC_EXIT_LOOPER _IO(MINIB_WRITE_MAGIC, 2)
 #define MBC_RETURN_FROM_LOOPER _IO(MINIB_WRITE_MAGIC, 3)
 #define MBC_FREE_BUFFER _IOW(MINIB_WRITE_MAGIC, 4, struct minib_free_buffer)
+#define MBC_REPLY _IOW(MINIB_WRITE_MAGIC, 5, struct minib_transaction_data)
 
 #define MBR_TRANSACTION _IOR(MINIB_READ_MAGIC, 0, struct minib_transaction_data)
 #define MBR_TRANSACTION_COMPLETE _IO(MINIB_READ_MAGIC, 1)
+#define MBR_REPLY _IOR(MINIB_READ_MAGIC, 2, struct minib_transaction_data)
 
 #endif

@@ -147,6 +147,68 @@ int minib_create_thread_pool(struct minib_driver *d) {
     return 0;
 }
 
+static int minib_reply(struct minib_driver *d, struct minib_data *data) {
+    struct minib_transaction_data td;
+    uint32_t cmd = MBC_REPLY;
+    size_t write_size = sizeof(cmd) + sizeof(td);
+    char write_buffer[write_size];
+
+    memset(&td, 0, sizeof(td));
+    td.target = 0;
+    td.code = 0, td.flags = 0;
+    td.buffer = (__aligned_u64)(uintptr_t)data->buf;
+    td.size = (__aligned_u64)data->size;
+    td.offsets = (__aligned_u64)(uintptr_t)data->offsets;
+    td.nr_offsets = (__aligned_u64)data->nr_offsets;
+
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    memcpy(write_buffer + sizeof(cmd), &td, sizeof(td));
+
+    struct minib_write_read wr = {
+        .write_size = write_size,
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+static int minib_reply_error(struct minib_driver *d) {
+    struct minib_transaction_data td;
+    uint32_t cmd = MBC_REPLY;
+    size_t write_size = sizeof(cmd) + sizeof(td);
+    char write_buffer[write_size];
+
+    memset(&td, 0, sizeof(td));
+    td.target = 0;
+    td.code = 0, td.flags = 0;
+    td.buffer = 0;
+    td.size = 0;
+    td.offsets = 0;
+    td.nr_offsets = 0;
+
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    memcpy(write_buffer + sizeof(cmd), &td, sizeof(td));
+
+    struct minib_write_read wr = {
+        .write_size = write_size,
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
 static int minib_free_buffer(struct minib_driver *d, uint64_t buffer) {
     struct minib_free_buffer fb = { .buffer = buffer };
     uint32_t cmd = MBC_FREE_BUFFER;
@@ -198,7 +260,9 @@ static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
     };
 
     if (target->on_transact(&t, &reply)) {
-        (void)d; // TODO send reply.
+        minib_reply(d, &reply);
+    } else {
+        minib_reply_error(d);
     }
 
     if (reply.release)

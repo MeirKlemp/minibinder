@@ -53,7 +53,7 @@ int main(void) {
     // service name
     err = minib_write_string(&data, "pong", 4, 0);
     if (err) {
-        fprintf(stderr, "minib_write_object: %s\n", minib_strerror(err));
+        fprintf(stderr, "minib_write_string: %s\n", minib_strerror(err));
         return 1;
     }
 

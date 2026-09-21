@@ -1094,6 +1094,104 @@ out:
 	return result;
 }
 
+static int minib_write_reply(struct minib_thread *thread, void __user *buf)
+{
+	struct minib_todo *target_todo = NULL;
+	struct minib_transaction *transaction = NULL, *reply = NULL;
+	struct minib_transaction_data *td = NULL;
+	struct minib_proc *target_proc = NULL;
+	struct minib_thread *target = NULL;
+	unsigned long off = 0;
+	int result = 0;
+
+	transaction = minib_thread_pop_receiver_stack(thread);
+	if (!transaction)
+		return -EINVAL;
+
+	target = minib_transaction_try_get_sender(transaction);
+	if (!target) {
+		result = -EINVAL;
+		goto out;
+	}
+
+	target_proc = minib_thread_try_get_proc(target);
+	if (!target_proc) {
+		result = -EINVAL;
+		goto out;
+	}
+
+	reply = kzalloc_obj(struct minib_transaction, GFP_KERNEL);
+	if (!reply) {
+		result = -ENOMEM;
+		goto out;
+	}
+	minib_init_transaction(reply, thread, target);
+
+	target_todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
+	if (!target_todo) {
+		result = -ENOMEM;
+		goto out;
+	}
+	minib_init_todo(target_todo, MBR_REPLY, reply);
+
+	td = &reply->data;
+	if (copy_from_user(td, buf, sizeof(*td))) {
+		result = -EFAULT;
+		goto out_free_todo;
+	}
+
+	if (td->size > MINIB_TRANSACTION_MAX_SIZE) {
+		result = -EINVAL;
+		goto out_free_todo;
+	}
+
+	if (td->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
+		result = -EINVAL;
+		goto out_free_todo;
+	}
+
+	if (td->size == 0) {
+		td->buffer = 0;
+		td->offsets = 0;
+		td->nr_offsets = 0;
+	} else {
+		off = minib_copy_transaction_payload(target_proc, td);
+		if (off < 0) {
+			result = off;
+			goto out_free_todo;
+		}
+
+		td->buffer = off;
+		td->offsets = off + td->size;
+
+		result = minib_translate_transaction(thread, target_proc, td);
+		if (result)
+			goto out_free_alloc;
+	}
+
+	td->target = 0;
+	td->sender_euid = 0;
+	td->sender_pid = 0;
+
+	result = minib_todos_enqueue(&target_proc->todos, target_todo);
+	if (result)
+		goto out_free_alloc;
+	// TODO wake up target thread.
+
+	goto out;
+
+out_free_alloc:
+	minib_free_alloc(target_proc, off);
+out_free_todo:
+	minib_free_todo(target_todo);
+out:
+	minib_put_transaction(transaction);
+	minib_put_transaction(reply);
+	minib_put_thread(target);
+	minib_put_proc(target_proc);
+	return result;
+}
+
 static void minib_enter_looper(struct minib_thread *thread)
 {
 	thread->looper = true;
@@ -1283,6 +1381,11 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			}
 			case MBC_FREE_BUFFER: {
 				result = minib_free_buffer(thread,
+							   wbuf + sizeof(cmd));
+				break;
+			}
+			case MBC_REPLY: {
+				result = minib_write_reply(thread,
 							   wbuf + sizeof(cmd));
 				break;
 			}
