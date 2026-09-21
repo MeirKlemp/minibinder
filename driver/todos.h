@@ -35,6 +35,4 @@ void minib_todos_enqueue_first_nocheck(struct minib_todos_queue *todos,
 				       struct minib_todo *todo);
 struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos);
 
-void minib_todo_free(struct minib_todo *todo);
-
 #endif

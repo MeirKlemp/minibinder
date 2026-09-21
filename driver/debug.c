@@ -46,24 +46,38 @@ static const char *minib_cmdstr(u32 cmd)
 static void minib_print_transaction(struct seq_file *s,
 				    struct minib_transaction *t)
 {
+	struct minib_thread *from, *to;
+
+	from = minib_transaction_try_get_sender(t);
+	to = minib_transaction_try_get_receiver(t);
+
 	seq_puts(s, "from=");
-	if (!minib_thread_is_alive(t->from))
-		seq_puts(s, "dead:");
-	seq_printf(s, "%u to=", pid_nr(t->from->tid));
-	if (!t->to)
+	if (!from)
 		seq_puts(s, "null");
 	else {
-		if (!minib_thread_is_alive(t->to))
+		if (!minib_thread_is_alive(from))
 			seq_puts(s, "dead:");
-		seq_printf(s, "%u", pid_nr(t->to->tid));
+		seq_printf(s, "%u", pid_nr(from->tid));
+	}
+
+	seq_puts(s, " to=");
+	if (!to)
+		seq_puts(s, "null");
+	else {
+		if (!minib_thread_is_alive(to))
+			seq_puts(s, "dead:");
+		seq_printf(s, "%u", pid_nr(to->tid));
 	}
 
 	seq_printf(
 		s,
-		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u\n",
+		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u ref=%u\n",
 		u64_to_user_ptr(t->data.target), t->data.code,
 		t->data.sender_pid, t->data.sender_euid, t->data.size,
-		t->data.nr_offsets);
+		t->data.nr_offsets, kref_read(&t->refcount));
+
+	minib_put_thread(from);
+	minib_put_thread(to);
 }
 
 static void minib_print_todos(struct seq_file *s,
