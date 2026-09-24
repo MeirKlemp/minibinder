@@ -156,6 +156,8 @@ static void minib_print_threads(struct seq_file *s, struct minib_proc *p,
 			seq_puts(s, " looper");
 		if (t->parked)
 			seq_puts(s, " parked");
+		if (minib_has_work(t))
+			seq_puts(s, " work");
 		seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
 		if (t->todos.items)
 			minib_print_todos(s, &t->todos, indent + 2);

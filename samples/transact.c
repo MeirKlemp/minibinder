@@ -61,6 +61,17 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
+    if (reply.buf) {
+        printf("got ");
+        for (size_t i = 0; i < reply.size; i++) {
+            printf("%02X ", ((uint8_t *)reply.buf)[i]);
+        }
+        putchar('\n');
+    }
+
+    if (reply.release)
+        reply.release(&d, &reply);
+
     minib_close(&d);
 
     return 0;

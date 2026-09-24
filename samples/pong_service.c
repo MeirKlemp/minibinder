@@ -79,6 +79,17 @@ int main(void) {
         return 1;
     }
 
+    if (reply.buf) {
+        printf("pong_service: got ");
+        for (size_t i = 0; i < reply.size; i++) {
+            printf("%02X ", ((uint8_t *)reply.buf)[i]);
+        }
+        putchar('\n');
+    }
+
+    if (reply.release)
+        reply.release(&d, &reply);
+
     // wait for a key press
     getchar();
 

@@ -21,8 +21,8 @@ static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
     memcpy(reply_buf, t->data.buf, reply_size);
     reply->buf = reply_buf;
     reply->size = t->data.size;
-    reply->offsets = NULL;
-    reply->nr_offsets = 0;
+    reply->offsets = t->data.offsets;
+    reply->nr_offsets = t->data.nr_offsets;
     reply->release = minib_data_release;
     return true;
 }

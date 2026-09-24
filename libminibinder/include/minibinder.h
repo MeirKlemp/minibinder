@@ -37,11 +37,13 @@ struct minib_data {
     size_t size;
     uint32_t *offsets;
     size_t nr_offsets;
-    void (*release)(struct minib_data *d);
+    void (*release)(struct minib_driver *d, struct minib_data *data);
 };
 
-static inline void minib_data_release(struct minib_data *d) {
-    free(d->buf);
+static inline void minib_data_release(struct minib_driver *d,
+                                      struct minib_data *data) {
+    (void)d;
+    free(data->buf);
 }
 
 struct minib_transaction {

@@ -92,61 +92,6 @@ int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *obj) {
     return 0;
 }
 
-int minib_transact(struct minib_driver *d, struct minib_ref ref,
-                   struct minib_transaction *t, struct minib_data *reply) {
-    struct minib_transaction_data td;
-    uint32_t cmd = MBC_TRANSACTION;
-    size_t write_size = sizeof(cmd) + sizeof(td);
-    char write_buffer[write_size], read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
-
-    memset(&td, 0, sizeof(td));
-    td.target = (__aligned_u64)ref.handle;
-    td.code = (__u32)t->code, td.flags = (__u32)t->flags;
-    td.buffer = (__aligned_u64)(uintptr_t)t->data.buf;
-    td.size = (__aligned_u64)t->data.size;
-    td.offsets = (__aligned_u64)(uintptr_t)t->data.offsets;
-    td.nr_offsets = (__aligned_u64)t->data.nr_offsets;
-
-    memcpy(write_buffer, &cmd, sizeof(cmd));
-    memcpy(write_buffer + sizeof(cmd), &td, sizeof(td));
-
-    struct minib_write_read wr = {
-        .write_size = write_size,
-        .write_consumed = 0,
-        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
-        .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
-        .read_consumed = 0,
-        .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
-    };
-    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
-        return -errno;
-    }
-    // TODO implement read and fill reply
-    (void)reply;
-    return 0;
-}
-
-static void *thread_worker(void *arg) {
-    struct minib_thread *t = arg;
-    t->running = true;
-    minib_join_thread_pool(t->driver);
-    t->running = false;
-    return NULL;
-}
-
-int minib_create_thread_pool(struct minib_driver *d) {
-    int err = 0;
-    for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
-        if (d->threads[i].running)
-            continue;
-        err =
-            pthread_create(&d->threads[i].tid, NULL, thread_worker, &d->threads[i]);
-        if (err)
-            return -err;
-    }
-    return 0;
-}
-
 static int minib_reply(struct minib_driver *d, struct minib_data *data) {
     struct minib_transaction_data td;
     uint32_t cmd = MBC_REPLY;
@@ -232,8 +177,10 @@ static int minib_free_buffer(struct minib_driver *d, uint64_t buffer) {
     return 0;
 }
 
-static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
+static int minib_handle_transaction(struct minib_driver *d, void *buffer) {
     struct minib_transaction_data td;
+    int result;
+
     memcpy(&td, buffer, sizeof(td));
 
     struct minib_object *target = (struct minib_object *)(uintptr_t)td.target;
@@ -260,20 +207,171 @@ static void minib_handle_transaction(struct minib_driver *d, void *buffer) {
     };
 
     if (target->on_transact(&t, &reply)) {
-        minib_reply(d, &reply);
+        result = minib_reply(d, &reply);
     } else {
-        minib_reply_error(d);
+        result = minib_reply_error(d);
     }
 
     if (reply.release)
-        reply.release(&reply);
+        reply.release(d, &reply);
     minib_free_buffer(d, td.buffer);
+    return result;
+}
+
+static inline void minib_data_release_buffer(struct minib_driver *d,
+                                             struct minib_data *data) {
+    if (data->buf) {
+        minib_free_buffer(d, (uint64_t)(uintptr_t)(data->buf - d->base));
+    }
+}
+
+static void minib_handle_reply(struct minib_driver *d, struct minib_data *reply,
+                               void *buffer) {
+    struct minib_transaction_data td;
+    memcpy(&td, buffer, sizeof(td));
+
+    if (!reply) {
+        if (td.size)
+            minib_free_buffer(d, td.buffer);
+        return;
+    }
+
+    reply->buf = td.size ? (d->base + td.buffer) : NULL;
+    reply->size = td.size;
+    reply->offsets = td.nr_offsets ? (d->base + td.offsets) : NULL;
+    reply->nr_offsets = td.nr_offsets;
+    reply->release = minib_data_release_buffer;
+}
+
+int minib_transact(struct minib_driver *d, struct minib_ref ref,
+                   struct minib_transaction *t, struct minib_data *reply) {
+    struct minib_transaction_data td;
+    uint32_t cmd = MBC_TRANSACTION, cmd_size, read = 0;
+    size_t write_size = sizeof(cmd) + sizeof(td);
+    char write_buffer[write_size], read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
+    bool complete = false;
+
+    memset(&td, 0, sizeof(td));
+    td.target = (__aligned_u64)ref.handle;
+    td.code = (__u32)t->code, td.flags = (__u32)t->flags;
+    td.buffer = (__aligned_u64)(uintptr_t)t->data.buf;
+    td.size = (__aligned_u64)t->data.size;
+    td.offsets = (__aligned_u64)(uintptr_t)t->data.offsets;
+    td.nr_offsets = (__aligned_u64)t->data.nr_offsets;
+
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    memcpy(write_buffer + sizeof(cmd), &td, sizeof(td));
+
+    struct minib_write_read wr = {
+        .write_size = write_size,
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
+        .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
+        .read_consumed = 0,
+        .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+
+    if (reply)
+        memset(reply, 0, sizeof(*reply));
+
+    while (read < wr.read_consumed) {
+        if (read + sizeof(cmd) > wr.read_consumed)
+            break;
+        memcpy(&cmd, read_buffer + read, sizeof(cmd));
+        if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
+            break;
+        cmd_size = _IOC_SIZE(cmd);
+        if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
+            break;
+        switch (cmd) {
+        case MBR_TRANSACTION_COMPLETE: complete = true; break;
+        case MBR_TRANSACTION:          {
+            minib_handle_transaction(d, read_buffer + sizeof(cmd));
+            break;
+        }
+        case MBR_REPLY: {
+            minib_handle_reply(d, reply, read_buffer + sizeof(cmd));
+            return 0;
+        }
+        default:
+            // break the loop
+            read = wr.read_consumed;
+            break;
+        }
+        read += sizeof(cmd) + cmd_size;
+    }
+
+    wr = (struct minib_write_read){
+        .write_size = 0,
+        .write_consumed = 0,
+        .write_buffer = 0,
+        .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
+        .read_consumed = 0,
+        .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+
+    read = 0;
+    while (read < wr.read_consumed) {
+        if (read + sizeof(cmd) > wr.read_consumed)
+            break;
+        memcpy(&cmd, read_buffer + read, sizeof(cmd));
+        if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
+            break;
+        cmd_size = _IOC_SIZE(cmd);
+        if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
+            break;
+        switch (cmd) {
+        case MBR_TRANSACTION_COMPLETE: complete = true; break;
+        case MBR_TRANSACTION:          {
+            minib_handle_transaction(d, read_buffer + sizeof(cmd));
+            break;
+        }
+        case MBR_REPLY: {
+            minib_handle_reply(d, reply, read_buffer + sizeof(cmd));
+            return 0;
+        }
+        default:
+            // break the loop
+            read = wr.read_consumed;
+            break;
+        }
+        read += sizeof(cmd) + cmd_size;
+    }
+    return -1;
+}
+
+static void *thread_worker(void *arg) {
+    struct minib_thread *t = arg;
+    t->running = true;
+    minib_join_thread_pool(t->driver);
+    t->running = false;
+    return NULL;
+}
+
+int minib_create_thread_pool(struct minib_driver *d) {
+    int err = 0;
+    for (int i = 0; i < MINIB_THREAD_POOL_SIZE; i++) {
+        if (d->threads[i].running)
+            continue;
+        err =
+            pthread_create(&d->threads[i].tid, NULL, thread_worker, &d->threads[i]);
+        if (err)
+            return -err;
+    }
+    return 0;
 }
 
 int minib_join_thread_pool(struct minib_driver *d) {
     volatile bool *is_active = &d->active;
     uint32_t cmd = MBC_ENTER_LOOPER, cmd_size, read = 0;
     char read_buffer[MINIB_DEFAULT_WRITE_READ_SIZE];
+    int result = 0;
     struct minib_write_read wr = {
         .write_size = sizeof(cmd),
         .write_consumed = 0,
@@ -299,7 +397,13 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 break;
             switch (cmd) {
             case MBR_TRANSACTION: {
-                minib_handle_transaction(d, read_buffer + sizeof(cmd));
+                result = minib_handle_transaction(d, read_buffer + sizeof(cmd));
+                if (result)
+                    return result;
+                break;
+            }
+            case MBR_REPLY: {
+                minib_handle_reply(d, NULL, read_buffer + sizeof(cmd));
                 break;
             }
             default:

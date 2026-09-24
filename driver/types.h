@@ -83,6 +83,7 @@ struct minib_thread {
 	bool return_from_looper;
 
 	struct minib_todos_queue todos;
+	wait_queue_head_t rq;
 
 	struct mutex ts_mutex;
 	struct minib_transaction *transaction_stack;
@@ -164,4 +165,5 @@ struct minib_proc *minib_object_try_get_proc(struct minib_object *obj);
 // the caller should put the object.
 struct minib_object *minib_ctx_manager_get(void);
 
+bool minib_has_work(struct minib_thread *thread);
 #endif
