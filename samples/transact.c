@@ -30,7 +30,7 @@ int main(int argc, const char **argv) {
         }
     }
     if (argc > 2) {
-        message = argv[1];
+        message = argv[2];
     }
 
     struct minib_driver d;

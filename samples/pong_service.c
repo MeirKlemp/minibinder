@@ -8,8 +8,8 @@
 #include <errno.h>
 
 static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
-    printf("transaction with code %u from (%u,%u)\n", t->code, t->sender_pid,
-           t->sender_euid);
+    printf("pong_service: transaction with code %u from (%u,%u)\n", t->code,
+           t->sender_pid, t->sender_euid);
 
     size_t reply_size = t->data.size;
     void *reply_buf = malloc(reply_size);
@@ -19,8 +19,8 @@ static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
     memcpy(reply_buf, t->data.buf, reply_size);
     reply->buf = reply_buf;
     reply->size = t->data.size;
-    reply->offsets = NULL;
-    reply->nr_offsets = 0;
+    reply->offsets = t->data.offsets;
+    reply->nr_offsets = t->data.nr_offsets;
     reply->release = minib_data_release;
     return true;
 }
@@ -90,9 +90,27 @@ int main(void) {
     if (reply.release)
         reply.release(&d, &reply);
 
+    if ((err = minib_transact(&d, (struct minib_ref){ .handle = (uintptr_t)&obj },
+                              &t, &reply))) {
+        fprintf(stderr, "minib_transact: %s\n", minib_strerror(err));
+        return 1;
+    }
+
+    if (reply.buf) {
+        printf("pong_service: got ");
+        for (size_t i = 0; i < reply.size; i++) {
+            printf("%02X ", ((uint8_t *)reply.buf)[i]);
+        }
+        putchar('\n');
+    }
+
+    if (reply.release)
+        reply.release(&d, &reply);
+
     // wait for a key press
     getchar();
 
+    data.release(&d, &reply);
     minib_close(&d);
 
     return 0;

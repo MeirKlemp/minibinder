@@ -52,6 +52,21 @@ struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos)
 	return todo;
 }
 
+struct minib_todo *minib_todos_dequeue_last(struct minib_todos_queue *todos)
+{
+	struct minib_todo *todo = NULL;
+
+	guard(spinlock)(&todos->lock);
+
+	if (todos->items > 0) {
+		todo = list_last_entry(&todos->head, struct minib_todo, node);
+		list_del(&todo->node);
+		todos->items--;
+	}
+
+	return todo;
+}
+
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
 		     struct minib_transaction *t)
 {

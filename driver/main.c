@@ -588,6 +588,15 @@ struct minib_proc *minib_object_try_get_proc(struct minib_object *obj)
 	return obj->proc;
 }
 
+static bool minib_object_in_proc(struct minib_object *obj,
+				 struct minib_proc *proc)
+{
+	if (!obj || !proc)
+		return false;
+	guard(spinlock)(&obj->proc_lock);
+	return obj->proc == proc;
+}
+
 static int minib_insert_handle(struct rb_root *tree_by_nr,
 			       struct rb_root *tree_by_obj,
 			       struct minib_handle *h)
@@ -870,7 +879,6 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	struct minib_object *obj = NULL, *release_obj = NULL;
 	struct page *page = NULL;
 	u32 offset = 0, i = 0;
-	bool ref_of_target = true;
 	int result = 0;
 
 	for (i = 0; i < td->nr_offsets; i++) {
@@ -906,11 +914,16 @@ static int minib_translate_transaction(struct minib_thread *thread,
 						     obj_ref.ptr);
 			if (result)
 				return result;
-			result = minib_create_handle(&handle, target, obj);
-			if (result)
-				return result;
-			obj_ref.handle = handle->nr;
-			obj_ref.type = MINIB_HANDLE;
+			// If target is thread's proc, then we shouldn't
+			// create a handle.
+			if (!minib_object_in_proc(obj, target)) {
+				result = minib_create_handle(&handle, target,
+							     obj);
+				if (result)
+					return result;
+				obj_ref.handle = handle->nr;
+				obj_ref.type = MINIB_HANDLE;
+			}
 			break;
 		}
 		case MINIB_HANDLE: {
@@ -932,11 +945,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				obj = handle->ref;
 				release_obj = NULL;
 			}
-			scoped_guard(spinlock, &obj->proc_lock)
-			{
-				ref_of_target = target == obj->proc;
-			}
-			if (ref_of_target) {
+			if (minib_object_in_proc(obj, target)) {
 				obj_ref.ptr = (u64)(uintptr_t)obj->ptr;
 				obj_ref.type = MINIB_PTR;
 			} else if (obj_ref.handle != 0) {
@@ -968,6 +977,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	struct minib_transaction *transaction = NULL;
 	struct minib_transaction_data *td = NULL;
 	struct minib_proc *target_proc = NULL, *proc = thread->proc;
+	struct minib_todos_queue *target_todos = NULL;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
 	unsigned long off = 0;
@@ -1022,17 +1032,22 @@ static int minib_write_transaction(struct minib_thread *thread,
 		{
 			handle = minib_find_handle(&proc->handles_by_nr,
 						   td->target);
-			if (!handle) {
-				result = -EINVAL;
-				goto out_free_todo;
-			}
-			if (minib_object_is_alive(handle->ref))
+			if (handle && minib_object_is_alive(handle->ref))
 				target = minib_get_object(handle->ref);
 
 			// TODO clean handle if its ref is dead.
 		}
 
-		// TODO search in proc objects if target is not a handle.
+		// Search in proc's objects instead of handles
+		// In that case, this thread will handle the transaction.
+		if (!target) {
+			scoped_guard(mutex, &proc->objects_mutex)
+			{
+				target = minib_find_object(&proc->objects,
+							   td->target);
+				target_todos = &thread->todos;
+			}
+		}
 	}
 
 	if (!target) {
@@ -1070,19 +1085,26 @@ static int minib_write_transaction(struct minib_thread *thread,
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
-	result = minib_todos_enqueue(&target_proc->todos, target_todo);
-	if (result)
-		goto out_free_alloc;
-	target_todo = NULL;
-	wake_up_interruptible(&target_proc->rq);
-
 	result = minib_todos_enqueue(&thread->todos, todo);
 	if (result)
 		goto out_free_alloc;
 
 	minib_thread_push_stack(thread, transaction, from);
+
+	if (!target_todos)
+		target_todos = &target_proc->todos;
+	result = minib_todos_enqueue(target_todos, target_todo);
+	if (result)
+		goto out_undo_todo_and_stack;
+
+	if (target_todos == &target_proc->todos)
+		wake_up_interruptible(&target_proc->rq);
 	goto out;
 
+out_undo_todo_and_stack:
+	minib_todos_dequeue_last(&thread->todos);
+	minib_thread_pop_sender_stack(thread);
+	minib_put_transaction(transaction);
 out_free_alloc:
 	minib_free_alloc(target_proc, off);
 out_free_todo:
