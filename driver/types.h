@@ -91,14 +91,15 @@ struct minib_thread {
 };
 
 struct minib_transaction {
-	spinlock_t lock;
 	struct kref refcount;
 	struct minib_transaction_data data;
+	spinlock_t threads_lock; // locks from_parent, from, to_parent and to.
 
-	struct minib_transaction *from_parent;
+	struct minib_transaction *from_parent; // weak reference
 	struct minib_thread *from; // weak reference
+	kuid_t from_euid;
 
-	struct minib_transaction *to_parent;
+	struct minib_transaction *to_parent; // weak reference
 	struct minib_thread *to; // weak reference
 };
 

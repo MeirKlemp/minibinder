@@ -214,7 +214,8 @@ static int minib_handle_transaction(struct minib_driver *d, void *buffer) {
 
     if (reply.release)
         reply.release(d, &reply);
-    minib_free_buffer(d, td.buffer);
+    if (td.size)
+        minib_free_buffer(d, td.buffer);
     return result;
 }
 
@@ -289,11 +290,11 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
         switch (cmd) {
         case MBR_TRANSACTION_COMPLETE: complete = true; break;
         case MBR_TRANSACTION:          {
-            minib_handle_transaction(d, read_buffer + sizeof(cmd));
+            minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
             break;
         }
         case MBR_REPLY: {
-            minib_handle_reply(d, reply, read_buffer + sizeof(cmd));
+            minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
             return 0;
         }
         default:
@@ -329,11 +330,11 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
         switch (cmd) {
         case MBR_TRANSACTION_COMPLETE: complete = true; break;
         case MBR_TRANSACTION:          {
-            minib_handle_transaction(d, read_buffer + sizeof(cmd));
+            minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
             break;
         }
         case MBR_REPLY: {
-            minib_handle_reply(d, reply, read_buffer + sizeof(cmd));
+            minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
             return 0;
         }
         default:
@@ -397,13 +398,14 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 break;
             switch (cmd) {
             case MBR_TRANSACTION: {
-                result = minib_handle_transaction(d, read_buffer + sizeof(cmd));
+                result =
+                    minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
                 if (result)
                     return result;
                 break;
             }
             case MBR_REPLY: {
-                minib_handle_reply(d, NULL, read_buffer + sizeof(cmd));
+                minib_handle_reply(d, NULL, read_buffer + read + sizeof(cmd));
                 break;
             }
             default:
