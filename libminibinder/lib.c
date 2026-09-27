@@ -500,7 +500,6 @@ const char *minib_strerror(int err) {
 
     switch (e) {
     case MINIB_ERR_ABI_MISMATCH: return "driver ABI version mismatch";
-    case MINIB_ERR_NO_WORK:      return "no work";
     default:                     return "unknown libminibinder error";
     }
 }

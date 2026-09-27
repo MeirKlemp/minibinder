@@ -52,21 +52,16 @@ struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos)
 	return todo;
 }
 
-struct minib_todo *
-minib_todos_dequeue_item_last(struct minib_todos_queue *todos,
-			      struct minib_todo *item)
+struct minib_todo *minib_todos_dequeue_last(struct minib_todos_queue *todos)
 {
 	struct minib_todo *todo = NULL;
 
 	guard(spinlock)(&todos->lock);
 
 	if (todos->items > 0) {
-		list_for_each_entry_from_reverse(todo, &todos->head, node) {
-			if (todo != item)
-				continue;
-			list_del(&todo->node);
-			todos->items--;
-		}
+		todo = list_last_entry(&todos->head, struct minib_todo, node);
+		list_del(&todo->node);
+		todos->items--;
 	}
 
 	return todo;

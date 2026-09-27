@@ -34,9 +34,6 @@ int minib_todos_enqueue(struct minib_todos_queue *todos,
 void minib_todos_enqueue_first_nocheck(struct minib_todos_queue *todos,
 				       struct minib_todo *todo);
 struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos);
-// Finds item and deques it, starting from the end.
-struct minib_todo *
-minib_todos_dequeue_item_last(struct minib_todos_queue *todos,
-			      struct minib_todo *item);
+struct minib_todo *minib_todos_dequeue_last(struct minib_todos_queue *todos);
 
 #endif

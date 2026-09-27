@@ -489,6 +489,22 @@ struct minib_transaction *minib_get_transaction(struct minib_transaction *t)
 	return t;
 }
 
+static bool minib_waiting_for_reply(struct minib_thread *t)
+{
+	struct minib_transaction *stack = NULL;
+
+	if (!t)
+		return false;
+
+	guard(mutex)(&t->ts_mutex);
+	stack = t->transaction_stack;
+	if (!stack)
+		return false;
+
+	guard(spinlock)(&stack->threads_lock);
+	return t == stack->from;
+}
+
 static void minib_release_object(struct kref *ref)
 {
 	struct minib_object *obj =
@@ -990,8 +1006,15 @@ static int minib_write_transaction(struct minib_thread *thread,
 	long off = 0;
 	int result = 0;
 
-	if (!minib_todos_can_enqueue(&thread->todos)) {
+	if (minib_waiting_for_reply(thread)) {
+		// TODO: push a todo of an MBR_ERROR with a status of
+		// concurrent transaction error.
 		result = -EBUSY;
+		goto out;
+	}
+
+	if (!minib_todos_can_enqueue(&thread->todos)) {
+		result = -ENOSPC;
 		goto out;
 	}
 
@@ -1110,9 +1133,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	goto out;
 
 out_undo_todo_and_stack:
-	// TODO: Disable the option to reply from other thread while sending
-	// a transaction.
-	minib_todos_dequeue_item_last(&thread->todos, todo);
+	minib_todos_dequeue_last(&thread->todos);
 	minib_thread_pop_sender_stack(thread);
 	minib_put_transaction(transaction);
 out_free_alloc:
