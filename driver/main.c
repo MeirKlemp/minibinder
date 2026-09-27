@@ -1110,6 +1110,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 	goto out;
 
 out_undo_todo_and_stack:
+	// TODO: Disable the option to reply from other thread while sending
+	// a transaction.
 	minib_todos_dequeue_item_last(&thread->todos, todo);
 	minib_thread_pop_sender_stack(thread);
 	minib_put_transaction(transaction);
@@ -1681,7 +1683,7 @@ static int minib_mmap(struct file *filp, struct vm_area_struct *vma)
 			return -EBUSY;
 		result = gen_pool_add(proc->mmap_pool, MINIB_MMAP_POOL_BASE,
 				      size, NUMA_NO_NODE);
-		if (!result)
+		if (result)
 			return result;
 		proc->mmap_size = size;
 	}
