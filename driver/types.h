@@ -43,7 +43,7 @@ struct minib_proc {
 	struct minib_pid_node node;
 	struct pid *pid;
 	struct kref refcount;
-	atomic_t is_alive;
+	bool is_alive;
 
 	struct mutex threads_mutex;
 	struct rb_root threads;

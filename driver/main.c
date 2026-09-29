@@ -197,7 +197,7 @@ struct minib_proc *minib_get_proc(struct minib_proc *proc)
 
 bool minib_proc_is_alive(struct minib_proc *proc)
 {
-	return proc && atomic_read(&proc->is_alive);
+	return proc && READ_ONCE(proc->is_alive);
 }
 
 struct minib_object *minib_ctx_manager_get(void)
@@ -739,7 +739,7 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
 
 		if (ctx_obj) {
-			if (minib_proc_is_alive(ctx_obj->proc)) {
+			if (minib_object_is_alive(ctx_obj)) {
 				result = -EBUSY;
 				goto out;
 			}
@@ -1253,12 +1253,12 @@ out:
 
 static void minib_enter_looper(struct minib_thread *thread)
 {
-	thread->looper = true;
+	WRITE_ONCE(thread->looper, true);
 }
 
 static void minib_exit_looper(struct minib_thread *thread)
 {
-	thread->looper = false;
+	WRITE_ONCE(thread->looper, false);
 }
 
 static void minib_return_from_looper(struct minib_thread *thread)
@@ -1274,7 +1274,7 @@ static void minib_return_from_looper(struct minib_thread *thread)
 			e = rb_entry(node, struct minib_pid_node, rb);
 			t = container_of(e, struct minib_thread, node);
 
-			t->return_from_looper = true;
+			WRITE_ONCE(t->return_from_looper, true);
 			wake_up_interruptible(&thread->rq);
 		}
 	}
@@ -1297,14 +1297,14 @@ static int minib_park(struct minib_thread *thread)
 {
 	int result;
 
-	thread->parked = true;
+	WRITE_ONCE(thread->parked, true);
 	if (thread->looper)
 		result = wait_event_interruptible_exclusive(
 			thread->proc->rq, minib_has_work(thread));
 	else
 		result = wait_event_interruptible_exclusive(
 			thread->rq, minib_has_work(thread));
-	thread->parked = false;
+	WRITE_ONCE(thread->parked, false);
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
 	return result;
@@ -1523,7 +1523,7 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 	}
 
 out_copy_wr:
-	thread->return_from_looper = false;
+	WRITE_ONCE(thread->return_from_looper, false);
 	if (copy_to_user(ubuf, &wr, sizeof(wr)))
 		return -EFAULT;
 	return result;
@@ -1550,7 +1550,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 
 	proc->pid = get_pid(pid);
 	kref_init(&proc->refcount);
-	atomic_set(&proc->is_alive, 1);
+	proc->is_alive = true;
 	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
 	mutex_init(&proc->threads_mutex);
 	proc->threads = RB_ROOT;
@@ -1611,7 +1611,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	struct minib_proc *proc = filp->private_data;
 
 	filp->private_data = NULL;
-	atomic_set(&proc->is_alive, 0);
+	WRITE_ONCE(proc->is_alive, true);
 	wake_up_interruptible_all(&proc->rq);
 	minib_erase_proc_from_context(proc);
 	minib_put_proc(proc);
