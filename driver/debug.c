@@ -57,7 +57,7 @@ static void minib_print_transaction(struct seq_file *s,
 	if (!from)
 		seq_puts(s, "null");
 	else {
-		if (!minib_thread_is_alive(from))
+		if (!minib_proc_is_alive(from->proc))
 			seq_puts(s, "dead:");
 		seq_printf(s, "%u", pid_nr(from->tid));
 	}
@@ -66,7 +66,7 @@ static void minib_print_transaction(struct seq_file *s,
 	if (!to)
 		seq_puts(s, "null");
 	else {
-		if (!minib_thread_is_alive(to))
+		if (!minib_proc_is_alive(to->proc))
 			seq_puts(s, "dead:");
 		seq_printf(s, "%u", pid_nr(to->tid));
 	}
@@ -78,8 +78,8 @@ static void minib_print_transaction(struct seq_file *s,
 		t->data.sender_pid, t->data.sender_euid, t->data.size,
 		t->data.nr_offsets, kref_read(&t->refcount));
 
-	minib_put_thread(from);
-	minib_put_thread(to);
+	minib_put_thread_mutex(from);
+	minib_put_thread_mutex(to);
 }
 
 static void minib_print_todos(struct seq_file *s,
