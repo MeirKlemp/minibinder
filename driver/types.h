@@ -85,21 +85,20 @@ struct minib_thread {
 	wait_queue_head_t rq;
 
 	struct mutex ts_mutex;
-	struct minib_transaction *transaction_stack;
+	struct minib_transaction *transaction_stack; // strong reference
 	u32 nr_transactions;
 };
 
 struct minib_transaction {
 	struct kref refcount;
 	struct minib_transaction_data data;
-	spinlock_t threads_lock; // locks from_parent, from, to_parent and to.
 
-	struct minib_transaction *from_parent; // weak reference
-	struct minib_thread *from; // weak reference
+	struct minib_transaction *from_parent; // strong reference
+	struct minib_thread *from; // strong reference
 	kuid_t from_euid;
 
-	struct minib_transaction *to_parent; // weak reference
-	struct minib_thread *to; // weak reference
+	struct minib_transaction *to_parent; // strong reference
+	struct minib_thread *to; // strong reference
 };
 
 struct minib_todo {
@@ -146,14 +145,10 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
 		     struct minib_transaction *t);
-void minib_free_todo(struct minib_todo *todo);
+void minib_free_todo_mutex(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
-void minib_put_transaction(struct minib_transaction *t);
-struct minib_thread *
-minib_transaction_try_get_receiver(struct minib_transaction *t);
-struct minib_thread *
-minib_transaction_try_get_sender(struct minib_transaction *t);
+void minib_put_transaction_mutex(struct minib_transaction *t);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);
