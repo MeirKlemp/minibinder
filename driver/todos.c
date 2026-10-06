@@ -11,7 +11,7 @@ void minib_todos_clear(struct minib_todos_queue *todos)
 
 	list_for_each_entry_safe(e, tmp, &todos->head, node) {
 		list_del(&e->node);
-		minib_free_todo_mutex(e);
+		minib_free_todo(e);
 	}
 	todos->items = 0;
 }
@@ -74,10 +74,10 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd,
 	todo->transaction = minib_get_transaction(t);
 }
 
-void minib_free_todo_mutex(struct minib_todo *todo)
+void minib_free_todo(struct minib_todo *todo)
 {
 	if (!todo)
 		return;
-	minib_put_transaction_mutex(todo->transaction);
+	minib_put_transaction(todo->transaction);
 	kfree(todo);
 }

@@ -46,7 +46,7 @@ struct minib_proc {
 	bool is_alive;
 
 	struct mutex threads_mutex;
-	struct rb_root threads; // weak references threads
+	struct rb_root threads; // strong references threads
 
 	struct minib_todos_queue todos;
 	wait_queue_head_t rq;
@@ -140,15 +140,15 @@ struct minib_proc *minib_get_proc(struct minib_proc *proc);
 void minib_put_proc(struct minib_proc *proc);
 bool minib_proc_is_alive(struct minib_proc *proc);
 
-void minib_put_thread_mutex(struct minib_thread *thread);
+void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
 		     struct minib_transaction *t);
-void minib_free_todo_mutex(struct minib_todo *todo);
+void minib_free_todo(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
-void minib_put_transaction_mutex(struct minib_transaction *t);
+void minib_put_transaction(struct minib_transaction *t);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);
