@@ -65,6 +65,50 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
+static int minib_wakeup_func(struct wait_queue_entry *wq, unsigned int mode,
+			     int sync, void *key)
+{
+	struct minib_thread *waiter = container_of(wq, struct minib_thread, wq);
+	struct minib_thread *should_wake = key;
+
+	// NULL key = plain wake_up(): wake everyone.
+	if (should_wake && waiter != should_wake)
+		return 0; // Don't wake up.
+
+	return autoremove_wake_function(wq, mode, sync, key);
+}
+
+static int minib_wait_for_work(struct minib_thread *thread)
+{
+	int result = 0;
+
+	if (minib_has_work(thread))
+		return result;
+
+	init_wait(&thread->wq);
+	thread->wq.func = minib_wakeup_func;
+
+	for (;;) {
+		prepare_to_wait_exclusive(&thread->proc->rq, &thread->wq,
+					  TASK_INTERRUPTIBLE);
+		if (minib_has_work(thread))
+			break;
+		if (signal_pending(current)) {
+			result = -ERESTARTSYS;
+			break;
+		}
+		schedule();
+	}
+
+	finish_wait(&thread->proc->rq, &thread->wq);
+	return result;
+}
+
+static inline void minib_wakeup_thread(struct minib_thread *thread)
+{
+	__wake_up(&thread->proc->rq, TASK_NORMAL, 1, thread);
+}
+
 static void minib_clear_object_proc(struct minib_object *obj)
 {
 	if (!obj)
@@ -354,7 +398,6 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	kref_init(&thread->refcount);
 	minib_pid_node_init(&thread->node, pid_nr(tid));
 	minib_todos_init(&thread->todos, MINIB_MAX_THREAD_TODOS);
-	init_waitqueue_head(&thread->rq);
 	thread->transaction_stack = NULL;
 	mutex_init(&thread->ts_mutex);
 	thread->nr_transactions = 0;
@@ -1221,8 +1264,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	if (result)
 		goto out_free_alloc;
 
-	// TODO use keyed wakeup to be able to wake up looper targets.
-	wake_up_interruptible(&target->rq);
+	minib_wakeup_thread(target);
 	goto out;
 
 out_free_alloc:
@@ -1260,7 +1302,6 @@ static void minib_return_from_looper(struct minib_thread *thread)
 			t = container_of(e, struct minib_thread, node);
 
 			WRITE_ONCE(t->return_from_looper, true);
-			wake_up_interruptible(&thread->rq);
 		}
 	}
 	wake_up_interruptible_all(&thread->proc->rq);
@@ -1283,12 +1324,7 @@ static int minib_park(struct minib_thread *thread)
 	int result;
 
 	WRITE_ONCE(thread->parked, true);
-	if (thread->looper)
-		result = wait_event_interruptible_exclusive(
-			thread->proc->rq, minib_has_work(thread));
-	else
-		result = wait_event_interruptible_exclusive(
-			thread->rq, minib_has_work(thread));
+	result = minib_wait_for_work(thread);
 	WRITE_ONCE(thread->parked, false);
 	if (!minib_proc_is_alive(thread->proc))
 		return -ENODEV;
