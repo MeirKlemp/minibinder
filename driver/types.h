@@ -82,11 +82,16 @@ struct minib_thread {
 	bool return_from_looper;
 
 	struct minib_todos_queue todos;
-	wait_queue_head_t rq;
+	struct wait_queue_entry wq;
 
 	struct mutex ts_mutex;
 	struct minib_transaction *transaction_stack; // strong reference
 	u32 nr_transactions;
+};
+
+struct minib_wakeup_filter {
+	struct minib_thread *thread_to_wakeup;
+	bool wakeup_loopers;
 };
 
 struct minib_transaction {
