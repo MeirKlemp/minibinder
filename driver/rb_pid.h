@@ -28,8 +28,10 @@ struct minib_pid_node *minib_pid_find(struct rb_root *tree, pid_t nr);
 static inline void minib_pid_erase(struct rb_root *tree,
 				   struct minib_pid_node *node)
 {
-	rb_erase(&node->rb, tree);
-	RB_CLEAR_NODE(&node->rb);
+	if (!RB_EMPTY_NODE(&node->rb)) {
+		rb_erase(&node->rb, tree);
+		RB_CLEAR_NODE(&node->rb);
+	}
 }
 
 static inline void minib_pid_replace(struct rb_root *tree,

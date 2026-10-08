@@ -27,8 +27,10 @@ struct minib_u64_node *minib_u64_find(struct rb_root *tree, u64 nr);
 static inline void minib_u64_erase(struct rb_root *tree,
 				   struct minib_u64_node *node)
 {
-	rb_erase(&node->rb, tree);
-	RB_CLEAR_NODE(&node->rb);
+	if (!RB_EMPTY_NODE(&node->rb)) {
+		rb_erase(&node->rb, tree);
+		RB_CLEAR_NODE(&node->rb);
+	}
 }
 
 static inline void minib_u64_replace(struct rb_root *tree,

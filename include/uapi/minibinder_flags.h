@@ -5,7 +5,6 @@
 #define MINIB_ERR_BASE 6000
 enum {
 	MINIB_ERR_ABI_MISMATCH = MINIB_ERR_BASE,
-	MINIB_ERR_NO_WORK,
 };
 
 #endif

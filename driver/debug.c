@@ -48,27 +48,22 @@ static const char *minib_cmdstr(u32 cmd)
 static void minib_print_transaction(struct seq_file *s,
 				    struct minib_transaction *t)
 {
-	struct minib_thread *from, *to;
-
-	from = minib_transaction_try_get_sender(t);
-	to = minib_transaction_try_get_receiver(t);
-
 	seq_puts(s, "from=");
-	if (!from)
+	if (!t->from)
 		seq_puts(s, "null");
 	else {
-		if (!minib_thread_is_alive(from))
+		if (!minib_proc_is_alive(t->from->proc))
 			seq_puts(s, "dead:");
-		seq_printf(s, "%u", pid_nr(from->tid));
+		seq_printf(s, "%u", pid_nr(t->from->tid));
 	}
 
 	seq_puts(s, " to=");
-	if (!to)
+	if (!t->to)
 		seq_puts(s, "null");
 	else {
-		if (!minib_thread_is_alive(to))
+		if (!minib_proc_is_alive(t->to->proc))
 			seq_puts(s, "dead:");
-		seq_printf(s, "%u", pid_nr(to->tid));
+		seq_printf(s, "%u", pid_nr(t->to->tid));
 	}
 
 	seq_printf(
@@ -77,9 +72,6 @@ static void minib_print_transaction(struct seq_file *s,
 		u64_to_user_ptr(t->data.target), t->data.code,
 		t->data.sender_pid, t->data.sender_euid, t->data.size,
 		t->data.nr_offsets, kref_read(&t->refcount));
-
-	minib_put_thread(from);
-	minib_put_thread(to);
 }
 
 static void minib_print_todos(struct seq_file *s,

@@ -43,10 +43,10 @@ struct minib_proc {
 	struct minib_pid_node node;
 	struct pid *pid;
 	struct kref refcount;
-	atomic_t is_alive;
+	bool is_alive;
 
 	struct mutex threads_mutex;
-	struct rb_root threads;
+	struct rb_root threads; // strong references threads
 
 	struct minib_todos_queue todos;
 	wait_queue_head_t rq;
@@ -75,8 +75,7 @@ struct minib_thread {
 	struct pid *tid;
 	struct kref refcount;
 
-	spinlock_t proc_lock;
-	struct minib_proc *proc; // weak reference
+	struct minib_proc *proc; // strong reference
 
 	bool looper;
 	bool parked;
@@ -86,20 +85,20 @@ struct minib_thread {
 	wait_queue_head_t rq;
 
 	struct mutex ts_mutex;
-	struct minib_transaction *transaction_stack;
+	struct minib_transaction *transaction_stack; // strong reference
 	u32 nr_transactions;
 };
 
 struct minib_transaction {
-	spinlock_t lock;
 	struct kref refcount;
 	struct minib_transaction_data data;
 
-	struct minib_transaction *from_parent;
-	struct minib_thread *from; // weak reference
+	struct minib_transaction *from_parent; // strong reference
+	struct minib_thread *from; // strong reference
+	kuid_t from_euid;
 
-	struct minib_transaction *to_parent;
-	struct minib_thread *to; // weak reference
+	struct minib_transaction *to_parent; // strong reference
+	struct minib_thread *to; // strong reference
 };
 
 struct minib_todo {
@@ -143,8 +142,6 @@ bool minib_proc_is_alive(struct minib_proc *proc);
 
 void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
-bool minib_thread_is_alive(struct minib_thread *thread);
-struct minib_proc *minib_thread_try_get_proc(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
 		     struct minib_transaction *t);
@@ -152,10 +149,6 @@ void minib_free_todo(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
 void minib_put_transaction(struct minib_transaction *t);
-struct minib_thread *
-minib_transaction_try_get_receiver(struct minib_transaction *t);
-struct minib_thread *
-minib_transaction_try_get_sender(struct minib_transaction *t);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object(struct minib_object *obj);

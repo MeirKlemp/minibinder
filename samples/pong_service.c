@@ -110,7 +110,7 @@ int main(void) {
     // wait for a key press
     getchar();
 
-    data.release(&d, &reply);
+    data.release(&d, &data);
     minib_close(&d);
 
     return 0;
