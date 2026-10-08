@@ -89,6 +89,11 @@ struct minib_thread {
 	u32 nr_transactions;
 };
 
+struct minib_wakeup_filter {
+	struct minib_thread *thread_to_wakeup;
+	bool wakeup_loopers;
+};
+
 struct minib_transaction {
 	struct kref refcount;
 	struct minib_transaction_data data;

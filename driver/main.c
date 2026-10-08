@@ -69,12 +69,17 @@ static int minib_wakeup_func(struct wait_queue_entry *wq, unsigned int mode,
 			     int sync, void *key)
 {
 	struct minib_thread *waiter = container_of(wq, struct minib_thread, wq);
-	struct minib_thread *should_wake = key;
+	struct minib_wakeup_filter *filter = key;
 
 	// NULL key = plain wake_up(): wake everyone.
-	if (should_wake && waiter != should_wake)
-		return 0; // Don't wake up.
-
+	if (!filter)
+		goto wakeup;
+	if (waiter == filter->thread_to_wakeup)
+		goto wakeup;
+	if (filter->wakeup_loopers && waiter->looper)
+		goto wakeup;
+	return 0; // Don't wake up.
+wakeup:
 	return autoremove_wake_function(wq, mode, sync, key);
 }
 
@@ -106,7 +111,18 @@ static int minib_wait_for_work(struct minib_thread *thread)
 
 static inline void minib_wakeup_thread(struct minib_thread *thread)
 {
-	__wake_up(&thread->proc->rq, TASK_NORMAL, 1, thread);
+	struct minib_wakeup_filter filter = { .thread_to_wakeup = thread,
+					      .wakeup_loopers = false };
+
+	__wake_up(&thread->proc->rq, TASK_NORMAL, 1, &filter);
+}
+
+static inline void minib_wakeup_looper(struct minib_proc *proc)
+{
+	struct minib_wakeup_filter filter = { .thread_to_wakeup = NULL,
+					      .wakeup_loopers = true };
+
+	__wake_up(&proc->rq, TASK_NORMAL, 1, &filter);
 }
 
 static void minib_clear_object_proc(struct minib_object *obj)
@@ -1161,7 +1177,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out_undo_todo_and_stack;
 
 	if (target_todos == &target_proc->todos)
-		wake_up_interruptible(&target_proc->rq);
+		minib_wakeup_looper(target_proc);
 	goto out;
 
 out_undo_todo_and_stack:
