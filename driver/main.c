@@ -817,7 +817,7 @@ out:
 	return result;
 }
 
-// callee must lock proc->mmap_mutex.
+// caller must lock proc->mmap_mutex.
 static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
 				u32 size)
 {
@@ -1278,7 +1278,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		td->offsets = 0;
 		td->nr_offsets = 0;
 	} else {
-		off = minib_copy_transaction_payload(target->proc, transaction);
+		off = minib_copy_transaction_payload(target->proc, reply);
 		if (off < 0) {
 			result = off;
 			goto out_free_todo;
