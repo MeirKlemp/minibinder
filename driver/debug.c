@@ -22,9 +22,11 @@ static void minib_print_mmap(struct seq_file *s, struct minib_proc *p,
 	seq_indent(s, indent);
 	seq_printf(s, "mmap size: %u\n", p->mmap_size);
 	seq_indent(s, indent);
-	seq_printf(s, "allocated pages: %u\n", p->allocated_pages);
+	seq_printf(s, "allocated pages: %u\n", p->nr_alloc_pages);
 	seq_indent(s, indent);
-	seq_printf(s, "allocated bytes: %lu\n", p->allocated_pages * PAGE_SIZE);
+	seq_printf(s, "allocated bytes: %lu\n", p->nr_alloc_pages * PAGE_SIZE);
+	seq_indent(s, indent);
+	seq_printf(s, "allocated transactions: %u\n", p->nr_alloc_transactions);
 	seq_indent(s, indent);
 	seq_printf(s, "gen pool size: %lu\n", gen_pool_size(p->mmap_pool));
 	seq_indent(s, indent);
@@ -68,10 +70,11 @@ static void minib_print_transaction(struct seq_file *s,
 
 	seq_printf(
 		s,
-		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u ref=%u\n",
+		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u alloc size=%u ref=%u\n",
 		u64_to_user_ptr(t->data.target), t->data.code,
 		t->data.sender_pid, t->data.sender_euid, t->data.size,
-		t->data.nr_offsets, kref_read(&t->refcount));
+		t->data.nr_offsets, t->allocation_size,
+		kref_read(&t->refcount));
 }
 
 static void minib_print_todos(struct seq_file *s,

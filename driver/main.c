@@ -143,20 +143,25 @@ static void minib_free_handle(struct minib_handle *h)
 
 static void minib_clear_transactions(struct minib_thread *thread)
 {
-	struct minib_transaction *t;
+	struct minib_transaction *t, *next;
 
-	guard(mutex)(&thread->ts_mutex);
-	for (t = thread->transaction_stack; t; t = thread->transaction_stack) {
+	scoped_guard(mutex, &thread->ts_mutex)
+	{
+		t = thread->transaction_stack;
+		thread->transaction_stack = NULL;
+	}
+
+	for (; t; t = next) {
 		// if to == from, then to_parent = t and from_parent
 		// is the previous transaction. So, it's necessary to
 		// put t twice.
 		if (t->to == t->from) {
-			thread->transaction_stack = t->from_parent;
+			next = t->from_parent;
 			minib_put_transaction(t);
 		} else if (t->to == thread)
-			thread->transaction_stack = t->to_parent;
+			next = t->to_parent;
 		else
-			thread->transaction_stack = t->from_parent;
+			next = t->from_parent;
 		minib_put_transaction(t);
 	}
 }
@@ -220,26 +225,42 @@ static void minib_clear_handles(struct minib_proc *proc)
 
 static void minib_clear_mmap(struct minib_proc *proc)
 {
+	struct xarray old;
 	unsigned long off;
-	void *entry;
+	struct minib_transaction *entry;
 
-	guard(mutex)(&proc->mmap_mutex);
-
-	xa_for_each(&proc->alloc_sizes, off, entry) {
-		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      xa_to_value(entry));
-	}
-
-	xa_destroy(&proc->alloc_sizes);
-	gen_pool_destroy(proc->mmap_pool);
-
-	for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
-		if (proc->pages[i]) {
-			// TODO Bug if someone writes into proc->pages[i] without a lock.
-			__free_page(proc->pages[i]);
-			proc->pages[i] = NULL;
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		xa_for_each(&proc->alloc_transactions, off, entry) {
+			gen_pool_free(proc->mmap_pool,
+				      MINIB_MMAP_POOL_BASE + off,
+				      entry->allocation_size);
 		}
+
+		old = proc->alloc_transactions;
+		spin_lock_init(&old.xa_lock);
+		xa_init(&proc->alloc_transactions);
+
+		gen_pool_destroy(proc->mmap_pool);
+
+		for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
+			if (proc->pages[i]) {
+				// TODO Bug if someone writes into proc->pages[i] without a lock.
+				__free_page(proc->pages[i]);
+				proc->pages[i] = NULL;
+			}
+		}
+
+		proc->nr_alloc_transactions = 0;
+		proc->nr_alloc_pages = 0;
+		proc->mmap_size = 0;
 	}
+
+	xa_for_each(&old, off, entry) {
+		// May hold a proc mutex.
+		minib_put_transaction(entry);
+	}
+	xa_destroy(&old);
 }
 
 static void minib_release_proc(struct kref *ref)
@@ -806,7 +827,7 @@ out:
 	return result;
 }
 
-// callee must lock proc->mmap_mutex.
+// caller must lock proc->mmap_mutex.
 static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
 				u32 size)
 {
@@ -818,12 +839,13 @@ static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
 		proc->pages[i] = alloc_page(GFP_HIGHUSER | __GFP_ZERO);
 		if (!proc->pages[i])
 			return -ENOMEM;
-		proc->allocated_pages++;
+		proc->nr_alloc_pages++;
 	}
 	return 0;
 }
 
-static long minib_alloc_payload(struct minib_proc *proc, u32 size)
+static long minib_alloc_payload(struct minib_proc *proc, u32 size,
+				struct minib_transaction *t)
 {
 	unsigned long addr, off;
 	long ret;
@@ -840,8 +862,7 @@ static long minib_alloc_payload(struct minib_proc *proc, u32 size)
 	}
 	off = addr - MINIB_MMAP_POOL_BASE;
 
-	ret = xa_err(xa_store(&proc->alloc_sizes, off, xa_mk_value(size),
-			      GFP_KERNEL));
+	ret = xa_err(xa_store(&proc->alloc_transactions, off, t, GFP_KERNEL));
 	if (ret)
 		goto undo_gen_pool;
 
@@ -849,11 +870,14 @@ static long minib_alloc_payload(struct minib_proc *proc, u32 size)
 	if (ret)
 		goto undo_all;
 
+	minib_get_transaction(t);
+	proc->nr_alloc_transactions++;
+	t->allocation_size = size;
 	ret = off;
 	goto out;
 
 undo_all:
-	xa_erase(&proc->alloc_sizes, off);
+	xa_erase(&proc->alloc_transactions, off);
 undo_gen_pool:
 	gen_pool_free(proc->mmap_pool, addr, size);
 out:
@@ -881,26 +905,32 @@ static int minib_copy_user_payload(struct minib_proc *target, unsigned long off,
 	return 0;
 }
 
-static int minib_free_alloc(struct minib_proc *p, unsigned long off)
+// If owner thread is set, only free transactions belonging to the owner.
+static int minib_free_alloc(struct minib_proc *p, unsigned long off,
+			    struct minib_thread *owner)
 {
-	void *entry;
-	int result = 0;
+	struct minib_transaction *entry;
 
 	scoped_guard(mutex, &p->mmap_mutex)
 	{
-		entry = xa_load(&p->alloc_sizes, off);
+		entry = xa_load(&p->alloc_transactions, off);
 		if (!entry)
 			return -EINVAL;
+		if (owner && entry->to != owner)
+			return -EINVAL;
 		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      xa_to_value(entry));
-		xa_erase(&p->alloc_sizes, off);
+			      entry->allocation_size);
+		xa_erase(&p->alloc_transactions, off);
+		p->nr_alloc_transactions--;
 	}
-	return result;
+	minib_put_transaction(entry);
+	return 0;
 }
 
 static long minib_copy_transaction_payload(struct minib_proc *proc,
-					   struct minib_transaction_data *td)
+					   struct minib_transaction *t)
 {
+	struct minib_transaction_data *td = &t->data;
 	void __user *buffer = NULL, __user *offsets = NULL;
 	u32 buffer_size = td->size,
 	    offsets_size = td->nr_offsets * MINIB_SIZEOF_OFFSET;
@@ -914,7 +944,7 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 	if (!access_ok(untagged_addr(offsets), offsets_size))
 		return -EFAULT;
 
-	off = minib_alloc_payload(proc, buffer_size + offsets_size);
+	off = minib_alloc_payload(proc, buffer_size + offsets_size, t);
 	if (off < 0)
 		return off;
 
@@ -929,7 +959,7 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 	return off;
 
 out_free_alloc:
-	minib_free_alloc(proc, off);
+	minib_free_alloc(proc, off, NULL);
 	return result;
 }
 
@@ -1147,7 +1177,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 		td->offsets = 0;
 		td->nr_offsets = 0;
 	} else {
-		off = minib_copy_transaction_payload(target_proc, td);
+		off = minib_copy_transaction_payload(target_proc, transaction);
 		if (off < 0) {
 			result = off;
 			goto out_free_todo;
@@ -1186,7 +1216,7 @@ out_undo_todo_and_stack:
 	minib_put_transaction(transaction);
 out_free_alloc:
 	if (td->size)
-		minib_free_alloc(target_proc, off);
+		minib_free_alloc(target_proc, off, NULL);
 out_free_todo:
 	minib_free_todo(todo);
 	minib_free_todo(target_todo);
@@ -1258,7 +1288,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		td->offsets = 0;
 		td->nr_offsets = 0;
 	} else {
-		off = minib_copy_transaction_payload(target->proc, td);
+		off = minib_copy_transaction_payload(target->proc, reply);
 		if (off < 0) {
 			result = off;
 			goto out_free_todo;
@@ -1285,7 +1315,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 
 out_free_alloc:
 	if (td->size)
-		minib_free_alloc(target->proc, off);
+		minib_free_alloc(target->proc, off, NULL);
 out_free_todo:
 	minib_free_todo(target_todo);
 out:
@@ -1349,8 +1379,6 @@ static int minib_park(struct minib_thread *thread)
 
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 {
-	// TODO free only transactions beloging to current thread.
-
 	struct minib_free_buffer fb;
 	unsigned long off;
 
@@ -1359,7 +1387,7 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 
 	off = fb.buffer;
 
-	return minib_free_alloc(thread->proc, off);
+	return minib_free_alloc(thread->proc, off, thread);
 }
 
 static int minib_do_work(struct minib_thread *thread,
@@ -1591,9 +1619,10 @@ static int minib_open(struct inode *inode, struct file *filp)
 		goto out_put_pid;
 	}
 	gen_pool_set_algo(proc->mmap_pool, gen_pool_best_fit, NULL);
-	xa_init(&proc->alloc_sizes);
+	xa_init(&proc->alloc_transactions);
+	proc->nr_alloc_transactions = 0;
+	proc->nr_alloc_pages = 0;
 	proc->mmap_size = 0;
-	proc->allocated_pages = 0;
 
 	minib_insert_proc(&minib_context.procs, proc);
 	minib_get_proc(proc);

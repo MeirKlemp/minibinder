@@ -59,15 +59,16 @@ struct minib_proc {
 	struct rb_root handles_by_obj;
 	u64 next_handle;
 
-	// mmap_mutex locks mmap_size, allocated_pages, allocated sizes,
-	// pages and pool allocation.
+	// mmap_mutex locks mmap_size, allocated_pages, allocated
+	// transactions, nr_alloc_transactions, pages and pool allocation.
 	// shouldn't lock for writing inside the pages.
 	struct mutex mmap_mutex;
 	struct page *pages[MINIB_MMAP_MAX_PAGES];
 	struct gen_pool *mmap_pool;
-	struct xarray alloc_sizes; // for freeing allocated objects.
+	struct xarray alloc_transactions; // strong references transactions
+	u32 nr_alloc_transactions;
+	u32 nr_alloc_pages;
 	u32 mmap_size;
-	u32 allocated_pages;
 };
 
 struct minib_thread {
@@ -97,6 +98,7 @@ struct minib_wakeup_filter {
 struct minib_transaction {
 	struct kref refcount;
 	struct minib_transaction_data data;
+	u32 allocation_size;
 
 	struct minib_transaction *from_parent; // strong reference
 	struct minib_thread *from; // strong reference
