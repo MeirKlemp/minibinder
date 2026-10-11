@@ -225,32 +225,42 @@ static void minib_clear_handles(struct minib_proc *proc)
 
 static void minib_clear_mmap(struct minib_proc *proc)
 {
+	struct xarray old;
 	unsigned long off;
 	struct minib_transaction *entry;
 
-	guard(mutex)(&proc->mmap_mutex);
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		xa_for_each(&proc->alloc_transactions, off, entry) {
+			gen_pool_free(proc->mmap_pool,
+				      MINIB_MMAP_POOL_BASE + off,
+				      entry->allocation_size);
+		}
 
-	xa_for_each(&proc->alloc_transactions, off, entry) {
-		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      entry->allocation_size);
-		// TODO put transaction outside the mmap mutex.
+		old = proc->alloc_transactions;
+		spin_lock_init(&old.xa_lock);
+		xa_init(&proc->alloc_transactions);
+
+		gen_pool_destroy(proc->mmap_pool);
+
+		for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
+			if (proc->pages[i]) {
+				// TODO Bug if someone writes into proc->pages[i] without a lock.
+				__free_page(proc->pages[i]);
+				proc->pages[i] = NULL;
+			}
+		}
+
+		proc->nr_alloc_transactions = 0;
+		proc->nr_alloc_pages = 0;
+		proc->mmap_size = 0;
+	}
+
+	xa_for_each(&old, off, entry) {
+		// May hold a proc mutex.
 		minib_put_transaction(entry);
 	}
-
-	xa_destroy(&proc->alloc_transactions);
-	gen_pool_destroy(proc->mmap_pool);
-
-	for (int i = 0; i < MINIB_MMAP_MAX_PAGES; i++) {
-		if (proc->pages[i]) {
-			// TODO Bug if someone writes into proc->pages[i] without a lock.
-			__free_page(proc->pages[i]);
-			proc->pages[i] = NULL;
-		}
-	}
-
-	proc->nr_alloc_transactions = 0;
-	proc->nr_alloc_pages = 0;
-	proc->mmap_size = 0;
+	xa_destroy(&old);
 }
 
 static void minib_release_proc(struct kref *ref)
