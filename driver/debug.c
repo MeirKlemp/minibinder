@@ -216,11 +216,12 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		seq_indent(s, indent + 1);
 		obj_proc = minib_object_try_get_proc(h->ref);
 		if (obj_proc)
-			seq_printf(s, "%llu: pid=%u object=0x%p\n", h->nr,
+			seq_printf(s, "%llu: pid=%u object=0x%p", h->nr,
 				   pid_nr(obj_proc->pid), h->ref->ptr);
 		else
-			seq_printf(s, "%llu: dead object=0x%p\n", h->nr,
+			seq_printf(s, "%llu: dead object=0x%p", h->nr,
 				   h->ref->ptr);
+		seq_printf(s, " ref=%u\n", kref_read(&h->refcount));
 		minib_put_proc(obj_proc);
 	}
 }

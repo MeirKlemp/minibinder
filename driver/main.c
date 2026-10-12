@@ -31,6 +31,9 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
+static int minib_free_alloc(struct minib_proc *p, unsigned long off,
+			    struct minib_thread *owner);
+
 struct minib_context minib_context = {
 	.ctx_manager = {
 		.obj = NULL,
@@ -133,12 +136,25 @@ static void minib_clear_object_proc(struct minib_object *obj)
 	obj->proc = NULL;
 }
 
-static void minib_free_handle(struct minib_handle *h)
+static void minib_release_handle(struct kref *ref)
 {
-	if (h) {
-		minib_put_object(h->ref);
-		kfree(h);
-	}
+	struct minib_handle *h =
+		container_of(ref, struct minib_handle, refcount);
+	minib_put_object(h->ref);
+	kfree(h);
+}
+
+void minib_put_handle(struct minib_handle *h)
+{
+	if (h)
+		kref_put(&h->refcount, minib_release_handle);
+}
+
+struct minib_handle *minib_get_handle(struct minib_handle *h)
+{
+	if (h)
+		kref_get(&h->refcount);
+	return h;
 }
 
 static void minib_clear_transactions(struct minib_thread *thread)
@@ -219,7 +235,7 @@ static void minib_clear_handles(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, &tree, rb) {
 		h = container_of(node, struct minib_handle, node_by_nr);
-		minib_free_handle(h);
+		minib_put_handle(h);
 	}
 }
 
@@ -228,6 +244,18 @@ static void minib_clear_mmap(struct minib_proc *proc)
 	struct xarray old;
 	unsigned long off;
 	struct minib_transaction *entry;
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		old = proc->alloc_transactions;
+		spin_lock_init(&old.xa_lock);
+		xa_init(&proc->alloc_transactions);
+		proc->nr_alloc_transactions = 0;
+	}
+
+	xa_for_each(&old, off, entry) {
+		minib_free_alloc(proc, off, NULL);
+		minib_put_transaction(entry);
+	}
 
 	scoped_guard(mutex, &proc->mmap_mutex)
 	{
@@ -236,10 +264,6 @@ static void minib_clear_mmap(struct minib_proc *proc)
 				      MINIB_MMAP_POOL_BASE + off,
 				      entry->allocation_size);
 		}
-
-		old = proc->alloc_transactions;
-		spin_lock_init(&old.xa_lock);
-		xa_init(&proc->alloc_transactions);
 
 		gen_pool_destroy(proc->mmap_pool);
 
@@ -251,15 +275,10 @@ static void minib_clear_mmap(struct minib_proc *proc)
 			}
 		}
 
-		proc->nr_alloc_transactions = 0;
 		proc->nr_alloc_pages = 0;
 		proc->mmap_size = 0;
 	}
 
-	xa_for_each(&old, off, entry) {
-		// May hold a proc mutex.
-		minib_put_transaction(entry);
-	}
 	xa_destroy(&old);
 }
 
@@ -267,7 +286,6 @@ static void minib_release_proc(struct kref *ref)
 {
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
-	minib_clear_handles(proc);
 	put_pid(proc->pid);
 	kfree(proc);
 }
@@ -534,6 +552,8 @@ static void minib_init_transaction(struct minib_transaction *t,
 	t->from_euid = current_euid();
 	t->to = minib_get_thread(to);
 	t->to_parent = NULL;
+	t->allocation_size = 0;
+	t->translated = false;
 	kref_init(&t->refcount);
 }
 
@@ -724,6 +744,7 @@ minib_find_handle_of_object(struct rb_root *tree_by_obj,
 	return container_of(found, struct minib_handle, node_by_obj);
 }
 
+// Caller should put handle.
 static int minib_create_handle(struct minib_handle **handle,
 			       struct minib_proc *proc,
 			       struct minib_object *obj)
@@ -753,11 +774,12 @@ static int minib_create_handle(struct minib_handle **handle,
 	h->ref = minib_get_object(obj);
 	minib_u64_node_init(&h->node_by_nr, h->nr);
 	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
+	kref_init(&h->refcount);
 
 	minib_insert_handle(&proc->handles_by_nr, &proc->handles_by_obj, h);
 
 out_set_handle:
-	*handle = h;
+	*handle = minib_get_handle(h);
 out:
 	return result;
 }
@@ -905,28 +927,6 @@ static int minib_copy_user_payload(struct minib_proc *target, unsigned long off,
 	return 0;
 }
 
-// If owner thread is set, only free transactions belonging to the owner.
-static int minib_free_alloc(struct minib_proc *p, unsigned long off,
-			    struct minib_thread *owner)
-{
-	struct minib_transaction *entry;
-
-	scoped_guard(mutex, &p->mmap_mutex)
-	{
-		entry = xa_load(&p->alloc_transactions, off);
-		if (!entry)
-			return -EINVAL;
-		if (owner && entry->to != owner)
-			return -EINVAL;
-		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      entry->allocation_size);
-		xa_erase(&p->alloc_transactions, off);
-		p->nr_alloc_transactions--;
-	}
-	minib_put_transaction(entry);
-	return 0;
-}
-
 static long minib_copy_transaction_payload(struct minib_proc *proc,
 					   struct minib_transaction *t)
 {
@@ -963,112 +963,199 @@ out_free_alloc:
 	return result;
 }
 
+static struct minib_object_ref *
+minib_get_transaction_object_ref(struct minib_proc *target,
+				 struct minib_transaction_data *td,
+				 u32 offset_nr)
+{
+	struct minib_object_ref *result = NULL;
+	struct page *page = NULL;
+	u32 offset;
+
+	// find offset in offsets page
+	offset = td->offsets + offset_nr * MINIB_SIZEOF_OFFSET;
+	if (offset_in_page(offset) + sizeof(offset) > PAGE_SIZE)
+		// TODO vmalloc pages so this won't be a problem.
+		return NULL;
+
+	page = target->pages[offset >> PAGE_SHIFT];
+	if (!page)
+		return NULL;
+
+	memcpy(&offset, page_address(page) + offset_in_page(offset),
+	       MINIB_SIZEOF_OFFSET);
+
+	if (offset + sizeof(*result) > td->size)
+		return NULL;
+	if (offset % MINIB_OBJECT_REF_ALIGNMENT != 0)
+		return NULL;
+
+	offset += td->buffer;
+	if (offset_in_page(offset) + sizeof(*result) > PAGE_SIZE)
+		// TODO vmalloc pages so this won't be a problem.
+		return NULL;
+
+	page = target->pages[offset >> PAGE_SHIFT];
+	if (!page)
+		return NULL;
+
+	result = page_address(page) + offset_in_page(offset);
+	return result;
+}
+
+static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
+				      struct minib_proc *proc,
+				      struct minib_proc *target)
+{
+	struct minib_handle *handle = NULL, *new = NULL;
+	struct minib_object *obj = NULL;
+	int result = 0;
+
+	switch (obj_ref->type) {
+	case MINIB_PTR: {
+		result = minib_create_object(&obj, proc, obj_ref->ptr);
+		if (result)
+			goto out_put;
+		// If target is thread's proc, then we shouldn't
+		// create a handle.
+		if (!minib_object_in_proc(obj, target)) {
+			result = minib_create_handle(&new, target, obj);
+			if (result)
+				goto out_put;
+			obj_ref->handle = new->nr;
+			obj_ref->type = MINIB_HANDLE;
+		}
+		break;
+	}
+	case MINIB_HANDLE: {
+		if (obj_ref->handle == 0)
+			obj = minib_ctx_manager_get();
+		else {
+			scoped_guard(mutex, &proc->handles_mutex)
+			{
+				handle = minib_find_handle(&proc->handles_by_nr,
+							   obj_ref->handle);
+				minib_get_handle(handle);
+			}
+			if (!handle || !minib_object_is_alive(handle->ref)) {
+				result = -EINVAL;
+				goto out_put;
+			}
+			obj = minib_get_object(handle->ref);
+		}
+		if (!obj) {
+			result = -EINVAL;
+			goto out_put;
+		}
+		if (minib_object_in_proc(obj, target)) {
+			obj_ref->ptr = (u64)(uintptr_t)obj->ptr;
+			obj_ref->type = MINIB_PTR;
+		} else if (obj_ref->handle != 0) {
+			result = minib_create_handle(&new, target, handle->ref);
+			if (result)
+				goto out_put;
+			obj_ref->handle = new->nr;
+			obj_ref->type = MINIB_HANDLE;
+		}
+		break;
+	}
+	default:
+		result = -EINVAL;
+		goto out_put;
+	}
+
+out_put:
+	minib_put_object(obj);
+	minib_put_handle(handle);
+	return result;
+}
+
 // translates transaction objects and handles from one proc to another.
 // goes through the offsets and the payload in target's mmap.
 static int minib_translate_transaction(struct minib_thread *thread,
 				       struct minib_proc *target,
-				       struct minib_transaction_data *td)
+				       struct minib_transaction *t)
 {
 	struct minib_proc *proc = thread->proc;
-	struct minib_object_ref obj_ref;
-	struct minib_handle *handle = NULL;
-	struct minib_object *obj = NULL;
-	struct page *page = NULL;
-	u32 offset = 0, i = 0;
+	struct minib_transaction_data *td = &t->data;
+	struct minib_object_ref *obj_ref;
+	u32 i = 0;
 	int result = 0;
 
 	for (i = 0; i < td->nr_offsets; i++) {
-		// find offset in offsets page
-		offset = td->offsets + i * MINIB_SIZEOF_OFFSET;
-		if (offset_in_page(offset) + sizeof(offset) > PAGE_SIZE)
-			// TODO vmalloc pages so this won't be a problem.
-			return -EINVAL;
-
-		page = target->pages[offset >> PAGE_SHIFT];
-		if (!page)
-			return -EFAULT;
-
-		memcpy(&offset, page_address(page) + offset_in_page(offset),
-		       MINIB_SIZEOF_OFFSET);
-
-		if (offset + sizeof(obj_ref) > td->size)
-			return -EINVAL;
-		if (offset % MINIB_OBJECT_REF_ALIGNMENT != 0)
-			return -EINVAL;
-
-		offset += td->buffer;
-		if (offset_in_page(offset) + sizeof(obj_ref) > PAGE_SIZE)
-			// TODO vmalloc pages so this won't be a problem.
-			return -EINVAL;
-
-		page = target->pages[offset >> PAGE_SHIFT];
-		if (!page)
-			return -EFAULT;
-
-		memcpy(&obj_ref, page_address(page) + offset_in_page(offset),
-		       sizeof(obj_ref));
-
-		switch (obj_ref.type) {
-		case MINIB_PTR: {
-			result = minib_create_object(&obj, proc, obj_ref.ptr);
-			if (result)
-				goto out_put_obj;
-			// If target is thread's proc, then we shouldn't
-			// create a handle.
-			if (!minib_object_in_proc(obj, target)) {
-				result = minib_create_handle(&handle, target,
-							     obj);
-				if (result)
-					goto out_put_obj;
-				obj_ref.handle = handle->nr;
-				obj_ref.type = MINIB_HANDLE;
-			}
-			break;
-		}
-		case MINIB_HANDLE: {
-			if (obj_ref.handle == 0)
-				obj = minib_ctx_manager_get();
-			else {
-				scoped_guard(mutex, &proc->handles_mutex)
-				{
-					handle = minib_find_handle(
-						&proc->handles_by_nr,
-						obj_ref.handle);
-				}
-				if (!handle ||
-				    !minib_object_is_alive(handle->ref))
-					return -EINVAL;
-				obj = minib_get_object(handle->ref);
-			}
-			if (!obj)
-				return -EINVAL;
-			if (minib_object_in_proc(obj, target)) {
-				obj_ref.ptr = (u64)(uintptr_t)obj->ptr;
-				obj_ref.type = MINIB_PTR;
-			} else if (obj_ref.handle != 0) {
-				result = minib_create_handle(&handle, target,
-							     handle->ref);
-				if (result)
-					goto out_put_obj;
-				obj_ref.handle = handle->nr;
-				obj_ref.type = MINIB_HANDLE;
-			}
-			break;
-		}
-		default:
-			return -EINVAL;
+		obj_ref = minib_get_transaction_object_ref(target, td, i);
+		if (!obj_ref) {
+			result = -EINVAL;
+			goto out_undo;
 		}
 
-		memcpy(page_address(page) + offset_in_page(offset), &obj_ref,
-		       sizeof(obj_ref));
-out_put_obj:
-		minib_put_object(obj);
-		obj = NULL;
+		result = minib_translate_object_ref(obj_ref, proc, target);
 		if (result)
-			return result;
+			goto out_undo;
 	}
 
+	t->translated = true;
+	return 0;
+
+out_undo:
+	struct minib_handle *handle;
+
+	for (i--; i >= 0; i--) {
+		obj_ref = minib_get_transaction_object_ref(target, td, i);
+		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
+			continue;
+		scoped_guard(mutex, &target->handles_mutex)
+		{
+			handle = minib_find_handle(&target->handles_by_nr,
+						   obj_ref->handle);
+		}
+		minib_put_handle(handle);
+	}
 	return result;
+}
+
+// If owner thread is set, only free transactions belonging to the owner.
+static int minib_free_alloc(struct minib_proc *p, unsigned long off,
+			    struct minib_thread *owner)
+{
+	struct minib_transaction *entry;
+	struct minib_object_ref *obj_ref;
+	struct minib_handle *handle;
+	u32 offset = 0;
+
+	scoped_guard(mutex, &p->mmap_mutex)
+	{
+		entry = xa_load(&p->alloc_transactions, off);
+		if (!entry)
+			return -EINVAL;
+		if (owner && entry->to != owner)
+			return -EINVAL;
+		xa_erase(&p->alloc_transactions, off);
+		p->nr_alloc_transactions--;
+	}
+
+	// Put all the handles of the transaction.
+	for (offset = 0; offset < entry->data.nr_offsets; offset++) {
+		obj_ref = minib_get_transaction_object_ref(p, &entry->data,
+							   offset);
+		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
+			continue;
+		scoped_guard(mutex, &p->handles_mutex)
+		{
+			handle = minib_find_handle(&p->handles_by_nr,
+						   obj_ref->handle);
+		}
+		minib_put_handle(handle);
+	}
+
+	scoped_guard(mutex, &p->mmap_mutex)
+	{
+		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
+			      entry->allocation_size);
+	}
+
+	minib_put_transaction(entry);
+	return 0;
 }
 
 static int minib_write_transaction(struct minib_thread *thread,
@@ -1186,7 +1273,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 		td->buffer = off;
 		td->offsets = off + td->size;
 
-		result = minib_translate_transaction(thread, target_proc, td);
+		result = minib_translate_transaction(thread, target_proc,
+						     transaction);
 		if (result)
 			goto out_free_alloc;
 	}
@@ -1297,7 +1385,8 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		td->buffer = off;
 		td->offsets = off + td->size;
 
-		result = minib_translate_transaction(thread, target->proc, td);
+		result = minib_translate_transaction(thread, target->proc,
+						     reply);
 		if (result)
 			goto out_free_alloc;
 	}
@@ -1415,7 +1504,6 @@ static int minib_do_work(struct minib_thread *thread,
 
 		t = todo->transaction;
 		if (t) {
-			// TODO handle dangling from on reply.
 			t->data.sender_euid = from_kuid_munged(
 				current_user_ns(), t->from_euid);
 			t->data.sender_pid = pid_vnr(t->from->proc->pid);
@@ -1661,6 +1749,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	minib_erase_proc_from_context(proc);
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
+	minib_clear_handles(proc);
 	minib_clear_mmap(proc);
 	minib_todos_clear(&proc->todos);
 	minib_put_proc(proc);
