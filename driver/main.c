@@ -33,6 +33,14 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
+static void minib_transaction_put_handles_range(struct minib_proc *target,
+						struct minib_transaction *t,
+						u32 start, u32 end);
+static inline void minib_transaction_put_handles(struct minib_proc *target,
+						 struct minib_transaction *t)
+{
+	minib_transaction_put_handles_range(target, t, 0, t->data.nr_offsets);
+}
 
 struct minib_context minib_context = {
 	.ctx_manager = {
@@ -253,13 +261,12 @@ static void minib_clear_mmap(struct minib_proc *proc)
 	}
 
 	xa_for_each(&old, off, entry) {
-		minib_free_alloc(proc, off, NULL);
-		minib_put_transaction(entry);
+		minib_transaction_put_handles(proc, entry);
 	}
 
 	scoped_guard(mutex, &proc->mmap_mutex)
 	{
-		xa_for_each(&proc->alloc_transactions, off, entry) {
+		xa_for_each(&old, off, entry) {
 			gen_pool_free(proc->mmap_pool,
 				      MINIB_MMAP_POOL_BASE + off,
 				      entry->allocation_size);
@@ -279,6 +286,9 @@ static void minib_clear_mmap(struct minib_proc *proc)
 		proc->mmap_size = 0;
 	}
 
+	xa_for_each(&old, off, entry) {
+		minib_put_transaction(entry);
+	}
 	xa_destroy(&old);
 }
 
@@ -1070,6 +1080,28 @@ out_put:
 	return result;
 }
 
+// Puts the handles on the transaction's payload in range [start, end).
+static void minib_transaction_put_handles_range(struct minib_proc *target,
+						struct minib_transaction *t,
+						u32 start, u32 end)
+{
+	struct minib_handle *handle;
+	struct minib_object_ref *obj_ref;
+	u32 i;
+
+	for (i = start; i < end; i++) {
+		obj_ref = minib_get_transaction_object_ref(target, &t->data, i);
+		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
+			continue;
+		scoped_guard(mutex, &target->handles_mutex)
+		{
+			handle = minib_find_handle(&target->handles_by_nr,
+						   obj_ref->handle);
+		}
+		minib_put_handle(handle);
+	}
+}
+
 // translates transaction objects and handles from one proc to another.
 // goes through the offsets and the payload in target's mmap.
 static int minib_translate_transaction(struct minib_thread *thread,
@@ -1098,19 +1130,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	return 0;
 
 out_undo:
-	struct minib_handle *handle;
-
-	for (i--; i >= 0; i--) {
-		obj_ref = minib_get_transaction_object_ref(target, td, i);
-		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
-			continue;
-		scoped_guard(mutex, &target->handles_mutex)
-		{
-			handle = minib_find_handle(&target->handles_by_nr,
-						   obj_ref->handle);
-		}
-		minib_put_handle(handle);
-	}
+	minib_transaction_put_handles_range(target, t, 0, i);
 	return result;
 }
 
@@ -1119,9 +1139,6 @@ static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner)
 {
 	struct minib_transaction *entry;
-	struct minib_object_ref *obj_ref;
-	struct minib_handle *handle;
-	u32 offset = 0;
 
 	scoped_guard(mutex, &p->mmap_mutex)
 	{
@@ -1134,19 +1151,7 @@ static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 		p->nr_alloc_transactions--;
 	}
 
-	// Put all the handles of the transaction.
-	for (offset = 0; offset < entry->data.nr_offsets; offset++) {
-		obj_ref = minib_get_transaction_object_ref(p, &entry->data,
-							   offset);
-		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
-			continue;
-		scoped_guard(mutex, &p->handles_mutex)
-		{
-			handle = minib_find_handle(&p->handles_by_nr,
-						   obj_ref->handle);
-		}
-		minib_put_handle(handle);
-	}
+	minib_transaction_put_handles(p, entry);
 
 	scoped_guard(mutex, &p->mmap_mutex)
 	{
