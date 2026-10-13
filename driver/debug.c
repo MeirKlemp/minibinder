@@ -190,21 +190,18 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 	struct rb_node *node;
 	struct minib_u64_node *e;
 	struct minib_handle *h;
-	struct minib_proc *obj_proc;
 
 	seq_indent(s, indent);
 	seq_puts(s, "handles:\n");
 
 	if (ctx_manager_obj) {
 		seq_indent(s, indent + 1);
-		obj_proc = minib_object_try_get_proc(ctx_manager_obj);
-		if (obj_proc)
-			seq_printf(s, "0: pid=%u object=0x%p\n",
-				   pid_nr(obj_proc->pid), ctx_manager_obj->ptr);
-		else
-			seq_printf(s, "0: dead object=0x%p\n",
-				   ctx_manager_obj->ptr);
-		minib_put_proc(obj_proc);
+		seq_puts(s, "0: ");
+		if (!minib_object_is_alive(ctx_manager_obj))
+			seq_puts(s, "dead ");
+		seq_printf(s, "pid=%u object=0x%p\n",
+			   pid_nr(ctx_manager_obj->proc->pid),
+			   ctx_manager_obj->ptr);
 	}
 
 	guard(mutex)(&p->handles_mutex);
@@ -214,15 +211,12 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		h = container_of(e, struct minib_handle, node_by_nr);
 
 		seq_indent(s, indent + 1);
-		obj_proc = minib_object_try_get_proc(h->ref);
-		if (obj_proc)
-			seq_printf(s, "%llu: pid=%u object=0x%p", h->nr,
-				   pid_nr(obj_proc->pid), h->ref->ptr);
-		else
-			seq_printf(s, "%llu: dead object=0x%p", h->nr,
-				   h->ref->ptr);
-		seq_printf(s, " ref=%u\n", kref_read(&h->refcount));
-		minib_put_proc(obj_proc);
+		seq_printf(s, "%llu: ", h->nr);
+		if (!minib_object_is_alive(ctx_manager_obj))
+			seq_puts(s, "dead ");
+		seq_printf(s, "pid=%u object=0x%p ref=%u\n",
+			   pid_nr(ctx_manager_obj->proc->pid),
+			   ctx_manager_obj->ptr, kref_read(&h->refcount));
 	}
 }
 
@@ -230,22 +224,20 @@ static void minib_print_procs(struct seq_file *s)
 {
 	struct rb_node *node;
 	struct minib_pid_node *e;
-	struct minib_proc *p, *ctx_manager_proc;
+	struct minib_proc *p;
 	struct minib_object *ctx_manager_obj;
 	int indent = 1;
 
 	ctx_manager_obj = minib_ctx_manager_get();
-	ctx_manager_proc = minib_object_try_get_proc(ctx_manager_obj);
 	if (!ctx_manager_obj)
 		seq_puts(s, "context manager: not set\n\n");
 	else {
-		if (ctx_manager_proc)
-			seq_printf(s, "context manager: pid=%u object=0x%p\n\n",
-				   pid_nr(ctx_manager_proc->pid),
-				   ctx_manager_obj->ptr);
-		else
-			seq_printf(s, "context manager: dead object=0x%p\n\n",
-				   ctx_manager_obj->ptr);
+		seq_puts(s, "context manager: ");
+		if (!minib_object_is_alive(ctx_manager_obj))
+			seq_puts(s, "dead ");
+		seq_printf(s, "pid=%u object=0x%p\n\n",
+			   pid_nr(ctx_manager_obj->proc->pid),
+			   ctx_manager_obj->ptr);
 	}
 
 	seq_puts(s, "procs:\n");
@@ -262,7 +254,7 @@ static void minib_print_procs(struct seq_file *s)
 				seq_puts(s, " alive");
 			else
 				seq_puts(s, " dead");
-			if (p == ctx_manager_proc)
+			if (p == ctx_manager_obj->proc)
 				seq_puts(s, " ctx");
 			seq_printf(s, " ref=%u\n", kref_read(&p->refcount));
 
@@ -274,8 +266,7 @@ static void minib_print_procs(struct seq_file *s)
 		}
 	}
 
-	minib_put_object(ctx_manager_obj);
-	minib_put_proc(ctx_manager_proc);
+	minib_put_object_mutex(ctx_manager_obj);
 }
 
 static int minib_debug_show(struct seq_file *s, void *unused)
