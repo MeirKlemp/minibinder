@@ -52,10 +52,10 @@ struct minib_proc {
 	wait_queue_head_t rq;
 
 	struct mutex objects_mutex;
-	struct rb_root objects;
+	struct rb_root objects; // weak references objects
 
 	struct mutex handles_mutex;
-	struct rb_root handles_by_nr;
+	struct rb_root handles_by_nr; // weak references handles
 	struct rb_root handles_by_obj;
 	u64 next_handle;
 
@@ -99,6 +99,7 @@ struct minib_transaction {
 	struct kref refcount;
 	struct minib_transaction_data data;
 	u32 allocation_size;
+	bool translated;
 
 	struct minib_transaction *from_parent; // strong reference
 	struct minib_thread *from; // strong reference
@@ -116,22 +117,22 @@ struct minib_todo {
 
 struct minib_object {
 	void __user *ptr;
-	spinlock_t proc_lock;
-	struct minib_proc *proc; // weak reference
+	struct minib_proc *proc; // strong reference
 	struct minib_u64_node node;
 	struct kref refcount;
 };
 
-// can be used freely while its proc won't get released.
 struct minib_handle {
 	u64 nr;
 	struct minib_u64_node node_by_nr;
 	struct minib_u64_node node_by_obj;
-	struct minib_object *ref; // strong references object
+	struct minib_object *ref; // strong reference
+	struct minib_proc *proc; // strong reference
+	struct kref refcount;
 };
 
 struct minib_ctx_manager {
-	struct minib_object *obj; // strong references object
+	struct minib_object *obj; // strong reference
 	struct mutex mutex;
 };
 
@@ -158,9 +159,11 @@ struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
 void minib_put_transaction(struct minib_transaction *t);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
-void minib_put_object(struct minib_object *obj);
+void minib_put_object_mutex(struct minib_object *obj);
 bool minib_object_is_alive(struct minib_object *obj);
-struct minib_proc *minib_object_try_get_proc(struct minib_object *obj);
+
+struct minib_handle *minib_get_handle(struct minib_handle *h);
+void minib_put_handle_mutex(struct minib_handle *h);
 
 // the caller should put the object.
 struct minib_object *minib_ctx_manager_get(void);
