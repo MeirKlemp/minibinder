@@ -148,14 +148,21 @@ static void minib_release_handle(struct kref *ref)
 {
 	struct minib_handle *h =
 		container_of(ref, struct minib_handle, refcount);
+
+	minib_u64_erase(&h->proc->handles_by_nr, &h->node_by_nr);
+	minib_u64_erase(&h->proc->handles_by_obj, &h->node_by_obj);
+	mutex_unlock(&h->proc->handles_mutex);
+
 	minib_put_object(h->ref);
+	minib_put_proc(h->proc);
 	kfree(h);
 }
 
-void minib_put_handle(struct minib_handle *h)
+void minib_put_handle_mutex(struct minib_handle *h)
 {
 	if (h)
-		kref_put(&h->refcount, minib_release_handle);
+		kref_put_mutex(&h->refcount, minib_release_handle,
+			       &h->proc->handles_mutex);
 }
 
 struct minib_handle *minib_get_handle(struct minib_handle *h)
@@ -225,25 +232,6 @@ static void minib_clear_objects(struct minib_proc *proc)
 		obj = container_of(node, struct minib_object, node);
 		minib_clear_object_proc(obj);
 		minib_put_object(obj);
-	}
-}
-
-static void minib_clear_handles(struct minib_proc *proc)
-{
-	struct rb_root tree;
-	struct minib_u64_node *node, *tmp;
-	struct minib_handle *h;
-
-	scoped_guard(mutex, &proc->handles_mutex)
-	{
-		tree = proc->handles_by_nr;
-		proc->handles_by_nr = RB_ROOT;
-		proc->handles_by_obj = RB_ROOT;
-	}
-
-	rbtree_postorder_for_each_entry_safe(node, tmp, &tree, rb) {
-		h = container_of(node, struct minib_handle, node_by_nr);
-		minib_put_handle(h);
 	}
 }
 
@@ -771,8 +759,10 @@ static int minib_create_handle(struct minib_handle **handle,
 	guard(mutex)(&proc->handles_mutex);
 
 	h = minib_find_handle_of_object(&proc->handles_by_obj, obj);
-	if (h)
+	if (h) {
+		minib_get_handle(h);
 		goto out_set_handle;
+	}
 
 	h = kzalloc_obj(struct minib_handle, GFP_KERNEL);
 	if (!h) {
@@ -782,6 +772,7 @@ static int minib_create_handle(struct minib_handle **handle,
 
 	h->nr = proc->next_handle++;
 	h->ref = minib_get_object(obj);
+	h->proc = minib_get_proc(proc);
 	minib_u64_node_init(&h->node_by_nr, h->nr);
 	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
 	kref_init(&h->refcount);
@@ -789,7 +780,7 @@ static int minib_create_handle(struct minib_handle **handle,
 	minib_insert_handle(&proc->handles_by_nr, &proc->handles_by_obj, h);
 
 out_set_handle:
-	*handle = minib_get_handle(h);
+	*handle = h;
 out:
 	return result;
 }
@@ -1076,7 +1067,7 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 
 out_put:
 	minib_put_object(obj);
-	minib_put_handle(handle);
+	minib_put_handle_mutex(handle);
 	return result;
 }
 
@@ -1098,7 +1089,7 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 			handle = minib_find_handle(&target->handles_by_nr,
 						   obj_ref->handle);
 		}
-		minib_put_handle(handle);
+		minib_put_handle_mutex(handle);
 	}
 }
 
@@ -1754,7 +1745,6 @@ static int minib_release(struct inode *inode, struct file *filp)
 	minib_erase_proc_from_context(proc);
 	minib_clear_threads(proc);
 	minib_clear_objects(proc);
-	minib_clear_handles(proc);
 	minib_clear_mmap(proc);
 	minib_todos_clear(&proc->todos);
 	minib_put_proc(proc);

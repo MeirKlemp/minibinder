@@ -55,7 +55,7 @@ struct minib_proc {
 	struct rb_root objects; // strong references objects
 
 	struct mutex handles_mutex;
-	struct rb_root handles_by_nr; // strong references handles
+	struct rb_root handles_by_nr; // weak references handles
 	struct rb_root handles_by_obj;
 	u64 next_handle;
 
@@ -128,6 +128,7 @@ struct minib_handle {
 	struct minib_u64_node node_by_nr;
 	struct minib_u64_node node_by_obj;
 	struct minib_object *ref; // strong references object
+	struct minib_proc *proc; // strong reference
 	struct kref refcount;
 };
 
@@ -164,7 +165,7 @@ bool minib_object_is_alive(struct minib_object *obj);
 struct minib_proc *minib_object_try_get_proc(struct minib_object *obj);
 
 struct minib_handle *minib_get_handle(struct minib_handle *h);
-void minib_put_handle(struct minib_handle *h);
+void minib_put_handle_mutex(struct minib_handle *h);
 
 // the caller should put the object.
 struct minib_object *minib_ctx_manager_get(void);
