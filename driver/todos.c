@@ -5,15 +5,19 @@
 
 void minib_todos_clear(struct minib_todos_queue *todos)
 {
+	LIST_HEAD(head);
 	struct minib_todo *e, *tmp;
 
-	guard(spinlock)(&todos->lock);
-
-	list_for_each_entry_safe(e, tmp, &todos->head, node) {
-		list_del(&e->node);
-		minib_free_todo(e);
+	scoped_guard(spinlock, &todos->lock)
+	{
+		list_splice_init(&todos->head, &head);
+		todos->items = 0;
 	}
-	todos->items = 0;
+
+	list_for_each_entry_safe(e, tmp, &head, node) {
+		list_del(&e->node);
+		minib_release_todo(e);
+	}
 }
 
 int minib_todos_enqueue(struct minib_todos_queue *todos,
@@ -22,7 +26,7 @@ int minib_todos_enqueue(struct minib_todos_queue *todos,
 	guard(spinlock)(&todos->lock);
 
 	if (todos->items >= todos->max)
-		return -EBUSY;
+		return -ENOSPC;
 
 	list_add_tail(&todo->node, &todos->head);
 	todos->items++;
@@ -45,7 +49,7 @@ struct minib_todo *minib_todos_dequeue(struct minib_todos_queue *todos)
 
 	if (todos->items > 0) {
 		todo = list_first_entry(&todos->head, struct minib_todo, node);
-		list_del(&todo->node);
+		list_del_init(&todo->node);
 		todos->items--;
 	}
 
@@ -60,24 +64,42 @@ struct minib_todo *minib_todos_dequeue_last(struct minib_todos_queue *todos)
 
 	if (todos->items > 0) {
 		todo = list_last_entry(&todos->head, struct minib_todo, node);
-		list_del(&todo->node);
+		list_del_init(&todo->node);
 		todos->items--;
 	}
 
 	return todo;
 }
 
+struct minib_todo *minib_todos_dequeue_item(struct minib_todos_queue *todos,
+					    struct minib_todo *item)
+{
+	guard(spinlock)(&todos->lock);
+
+	if (item && !list_empty(&item->node)) {
+		list_del_init(&item->node);
+		return item;
+	}
+	return NULL;
+}
+
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
-		     struct minib_transaction *t)
+		     struct minib_transaction *t,
+		     struct minib_object *acqrel_obj, bool free_on_release)
 {
 	todo->cmd = cmd;
 	todo->transaction = minib_get_transaction(t);
+	todo->acqrel_obj = minib_get_object(acqrel_obj);
+	todo->free_on_release = free_on_release;
+	INIT_LIST_HEAD(&todo->node);
 }
 
-void minib_free_todo(struct minib_todo *todo)
+void minib_release_todo(struct minib_todo *todo)
 {
 	if (!todo)
 		return;
 	minib_put_transaction(todo->transaction);
-	kfree(todo);
+	minib_put_object_mutex(todo->acqrel_obj);
+	if (todo->free_on_release)
+		kfree(todo);
 }

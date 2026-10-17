@@ -42,6 +42,10 @@ static const char *minib_cmdstr(u32 cmd)
 		return "MBR_TRANSACTION_COMPLETE";
 	case MBR_REPLY:
 		return "MBR_REPLY";
+	case MBR_ACQUIRE:
+		return "MBR_ACQUIRE";
+	case MBR_RELEASE:
+		return "MBR_RELEASE";
 	default:
 		return "MBR_UNKNOWN";
 	}
@@ -82,6 +86,7 @@ static void minib_print_todos(struct seq_file *s,
 {
 	struct minib_todo *e;
 	struct minib_transaction *t;
+	struct minib_object *o;
 
 	guard(spinlock)(&todos->lock);
 
@@ -100,6 +105,15 @@ static void minib_print_todos(struct seq_file *s,
 		}
 		case MBR_TRANSACTION_COMPLETE: {
 			seq_puts(s, "\n");
+			break;
+		}
+		case MBR_ACQUIRE:
+		case MBR_RELEASE: {
+			o = e->acqrel_obj;
+			seq_printf(s, ": ptr=0x%p %sproc=%u ref=%u\n", o->ptr,
+				   minib_proc_is_alive(o->proc) ? "" : "dead ",
+				   pid_nr(o->proc->pid),
+				   kref_read(&o->refcount));
 			break;
 		}
 		default:
@@ -177,9 +191,16 @@ static void minib_print_objects(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		o = container_of(e, struct minib_object, node);
 
-		seq_indent(s, indent + 1);
-		seq_printf(s, "0x%p: ref=%u\n", o->ptr,
-			   kref_read(&o->refcount));
+		scoped_guard(mutex, &o->acquire_mutex)
+		{
+			seq_indent(s, indent + 1);
+			seq_printf(s, "0x%p:%s%s%s local=%u procs=%u ref=%u\n",
+				   o->ptr, o->todos ? " queued" : "",
+				   o->acquired ? " acquired" : "",
+				   o->acquire_pending ? " pending" : "",
+				   o->local_acquire_nr, o->procs_acquire_nr,
+				   kref_read(&o->refcount));
+		}
 	}
 }
 

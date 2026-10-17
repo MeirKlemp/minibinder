@@ -474,7 +474,7 @@ int minib_write_ref(struct minib_data *data, struct minib_ref ref,
                     uint32_t offset) {
     // TODO validate buf size.
     struct minib_object_ref r = {
-        .handle = ref.handle,
+        .ptr = ref.handle,
         .type = MINIB_HANDLE,
         .__pad = 0,
     };

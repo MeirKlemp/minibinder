@@ -23,10 +23,9 @@
  * * never nest locking two minib_context locks
  * * never nest locking two minib_proc locks
  * * minib_context locks before minib_proc locks
- * * minib_context and minib_proc locks before
- *   minib_thread locks
- * * minib_context and minib_proc locks before
- *   minib_object locks
+ * * minib_context and minib_proc locks before minib_thread locks
+ * * minib_context and minib_proc locks before minib_object locks
+ * * minib_object locks before minib_todos_queue locks
  */
 
 // TODO create freelists for frequently created types here.
@@ -99,7 +98,6 @@ struct minib_transaction {
 	struct kref refcount;
 	struct minib_transaction_data data;
 	u32 allocation_size;
-	bool translated;
 
 	struct minib_transaction *from_parent; // strong reference
 	struct minib_thread *from; // strong reference
@@ -113,6 +111,8 @@ struct minib_todo {
 	struct list_head node;
 	u32 cmd;
 	struct minib_transaction *transaction;
+	struct minib_object *acqrel_obj;
+	bool free_on_release;
 };
 
 struct minib_object {
@@ -120,6 +120,14 @@ struct minib_object {
 	struct minib_proc *proc; // strong reference
 	struct minib_u64_node node;
 	struct kref refcount;
+
+	struct mutex acquire_mutex;
+	struct minib_todo todo;
+	struct minib_todos_queue *todos; // queue containing todo
+	u32 local_acquire_nr;
+	u32 procs_acquire_nr;
+	bool acquired; // proc knows it's acquired
+	bool acquire_pending; // waiting for proc to acknowledge with MBC_ACQUIRE_DONE.
 };
 
 struct minib_handle {
@@ -152,8 +160,9 @@ void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
-		     struct minib_transaction *t);
-void minib_free_todo(struct minib_todo *todo);
+		     struct minib_transaction *t,
+		     struct minib_object *acqrel_obj, bool free_on_release);
+void minib_release_todo(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
 void minib_put_transaction(struct minib_transaction *t);

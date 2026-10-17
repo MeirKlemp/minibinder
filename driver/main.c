@@ -41,6 +41,14 @@ static inline void minib_transaction_put_handles(struct minib_proc *target,
 {
 	minib_transaction_put_handles_range(target, t, 0, t->data.nr_offsets);
 }
+static void minib_object_local_acquire_inc(struct minib_object *obj,
+					   struct minib_todos_queue *todos);
+static void minib_object_procs_acquire_inc(struct minib_object *obj,
+					   struct minib_todos_queue *todos);
+static void minib_object_local_acquire_dec(struct minib_object *obj,
+					   struct minib_todos_queue *todos);
+static void minib_object_procs_acquire_dec(struct minib_object *obj,
+					   struct minib_todos_queue *todos);
 
 struct minib_context minib_context = {
 	.ctx_manager = {
@@ -330,6 +338,7 @@ static void minib_erase_proc_from_context(struct minib_proc *proc)
 			}
 		}
 	}
+	minib_object_local_acquire_dec(ctx_manager_obj, NULL);
 	minib_put_object_mutex(ctx_manager_obj);
 
 	scoped_guard(mutex, &minib_context.procs_mutex)
@@ -518,7 +527,6 @@ static void minib_init_transaction(struct minib_transaction *t,
 	t->to = minib_get_thread(to);
 	t->to_parent = NULL;
 	t->allocation_size = 0;
-	t->translated = false;
 	kref_init(&t->refcount);
 }
 
@@ -636,6 +644,12 @@ static int minib_create_object(struct minib_object **obj,
 	o->proc = minib_get_proc(proc);
 	minib_u64_node_init(&o->node, ptr);
 	kref_init(&o->refcount);
+	mutex_init(&o->acquire_mutex);
+	o->todos = NULL;
+	o->local_acquire_nr = 0;
+	o->procs_acquire_nr = 0;
+	o->acquired = false;
+	o->acquire_pending = false;
 
 	minib_insert_object(&proc->objects, o);
 
@@ -658,6 +672,108 @@ static bool minib_object_in_proc(struct minib_object *obj,
 	if (!obj || !proc)
 		return false;
 	return obj->proc == proc;
+}
+
+// If todos not set, use the obj's proc todos.
+static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
+				       struct minib_todos_queue *todos)
+{
+	struct minib_todo release_todo;
+
+	if (!obj)
+		return;
+
+	scoped_guard(mutex, &obj->acquire_mutex)
+	{
+		if (local)
+			obj->local_acquire_nr++;
+		else
+			obj->procs_acquire_nr++;
+
+		if (obj->local_acquire_nr + obj->procs_acquire_nr != 1)
+			return;
+
+		if (obj->todos) {
+			if (obj->todo.cmd == MBR_RELEASE) {
+				minib_todos_dequeue_item(obj->todos,
+							 &obj->todo);
+				obj->todos = NULL;
+				release_todo = obj->todo;
+				goto out_release_todo;
+			}
+			return;
+		}
+
+		obj->todos = todos ? todos : &obj->proc->todos;
+		minib_init_todo(&obj->todo, MBR_ACQUIRE, NULL, obj, false);
+		minib_todos_enqueue(obj->todos, &obj->todo);
+	}
+	return;
+out_release_todo:
+	minib_release_todo(&release_todo);
+}
+static inline void
+minib_object_local_acquire_inc(struct minib_object *obj,
+			       struct minib_todos_queue *todos)
+{
+	__minib_object_acquire_inc(obj, true, todos);
+}
+static inline void
+minib_object_procs_acquire_inc(struct minib_object *obj,
+			       struct minib_todos_queue *todos)
+{
+	__minib_object_acquire_inc(obj, false, todos);
+}
+
+// If todos not set, use the obj's proc todos.
+static void __minib_object_acquire_dec(struct minib_object *obj, bool local,
+				       struct minib_todos_queue *todos)
+{
+	struct minib_todo release_todo;
+
+	if (!obj)
+		return;
+
+	scoped_guard(mutex, &obj->acquire_mutex)
+	{
+		if (local)
+			obj->local_acquire_nr--;
+		else
+			obj->procs_acquire_nr--;
+
+		if (obj->local_acquire_nr + obj->procs_acquire_nr != 0)
+			return;
+
+		if (obj->todos) {
+			if (obj->todo.cmd == MBR_ACQUIRE) {
+				minib_todos_dequeue_item(obj->todos,
+							 &obj->todo);
+				obj->todos = NULL;
+				release_todo = obj->todo;
+				goto out_release_todo;
+			}
+			return;
+		}
+
+		obj->todos = todos ? todos : &obj->proc->todos;
+		minib_init_todo(&obj->todo, MBR_RELEASE, NULL, obj, false);
+		minib_todos_enqueue(obj->todos, &obj->todo);
+	}
+	return;
+out_release_todo:
+	minib_release_todo(&release_todo);
+}
+static inline void
+minib_object_local_acquire_dec(struct minib_object *obj,
+			       struct minib_todos_queue *todos)
+{
+	__minib_object_acquire_dec(obj, true, todos);
+}
+static inline void
+minib_object_procs_acquire_dec(struct minib_object *obj,
+			       struct minib_todos_queue *todos)
+{
+	__minib_object_acquire_dec(obj, false, todos);
 }
 
 static int minib_insert_handle(struct rb_root *tree_by_nr,
@@ -763,7 +879,7 @@ static int minib_ping(void __user *ubuf)
 	return 0;
 }
 
-static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
+static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_set_ctx_manager ctx;
 	struct minib_object *release_obj = NULL;
@@ -794,12 +910,15 @@ static int minib_set_ctx_manager(struct minib_proc *proc, void __user *ubuf)
 			minib_context.ctx_manager.obj = NULL;
 		}
 		result = minib_create_object(&minib_context.ctx_manager.obj,
-					     proc, ctx.object.ptr);
+					     thread->proc, ctx.object.ptr);
 		if (result)
 			goto out_put_release;
 	}
+	minib_object_local_acquire_inc(minib_context.ctx_manager.obj,
+				       &thread->todos);
 
 out_put_release:
+	minib_object_local_acquire_dec(release_obj, NULL);
 	minib_put_object_mutex(release_obj);
 out:
 	return result;
@@ -960,7 +1079,7 @@ minib_get_transaction_object_ref(struct minib_proc *target,
 }
 
 static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
-				      struct minib_proc *proc,
+				      struct minib_thread *thread,
 				      struct minib_proc *target)
 {
 	struct minib_handle *handle = NULL, *new = NULL;
@@ -969,7 +1088,7 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 
 	switch (obj_ref->type) {
 	case MINIB_PTR: {
-		result = minib_create_object(&obj, proc, obj_ref->ptr);
+		result = minib_create_object(&obj, thread->proc, obj_ref->ptr);
 		if (result)
 			goto out_put;
 		// If target is thread's proc, then we shouldn't
@@ -978,19 +1097,21 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 			result = minib_create_handle(&new, target, obj);
 			if (result)
 				goto out_put;
-			obj_ref->handle = new->nr;
+			obj_ref->ptr = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
+		minib_object_local_acquire_inc(obj, &thread->todos);
 		break;
 	}
 	case MINIB_HANDLE: {
-		if (obj_ref->handle == 0)
+		if (obj_ref->ptr == 0)
 			obj = minib_ctx_manager_get();
 		else {
-			scoped_guard(mutex, &proc->handles_mutex)
+			scoped_guard(mutex, &thread->proc->handles_mutex)
 			{
-				handle = minib_find_handle(&proc->handles_by_nr,
-							   obj_ref->handle);
+				handle = minib_find_handle(
+					&thread->proc->handles_by_nr,
+					obj_ref->ptr);
 				minib_get_handle(handle);
 			}
 			if (!handle || !minib_object_is_alive(handle->ref)) {
@@ -1006,13 +1127,14 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 		if (minib_object_in_proc(obj, target)) {
 			obj_ref->ptr = (u64)(uintptr_t)obj->ptr;
 			obj_ref->type = MINIB_PTR;
-		} else if (obj_ref->handle != 0) {
+		} else if (obj_ref->ptr != 0) {
 			result = minib_create_handle(&new, target, handle->ref);
 			if (result)
 				goto out_put;
-			obj_ref->handle = new->nr;
+			obj_ref->ptr = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
+		minib_object_local_acquire_inc(obj, NULL);
 		break;
 	}
 	default:
@@ -1032,19 +1154,37 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 						u32 start, u32 end)
 {
 	struct minib_handle *handle;
+	struct minib_object *obj;
 	struct minib_object_ref *obj_ref;
 	u32 i;
 
 	for (i = start; i < end; i++) {
 		obj_ref = minib_get_transaction_object_ref(target, &t->data, i);
-		if (!obj_ref || obj_ref->type != MINIB_HANDLE)
+		if (!obj_ref)
 			continue;
-		scoped_guard(mutex, &target->handles_mutex)
-		{
-			handle = minib_find_handle(&target->handles_by_nr,
-						   obj_ref->handle);
+
+		if (obj_ref->type == MINIB_PTR) {
+			scoped_guard(mutex, &target->objects_mutex)
+			{
+				obj = minib_find_object(&target->objects,
+							obj_ref->ptr);
+			}
+			if (obj)
+				minib_object_local_acquire_dec(obj, NULL);
 		}
-		minib_put_handle_mutex(handle);
+
+		if (obj_ref->type == MINIB_HANDLE) {
+			scoped_guard(mutex, &target->handles_mutex)
+			{
+				handle = minib_find_handle(
+					&target->handles_by_nr, obj_ref->ptr);
+			}
+			if (handle) {
+				minib_object_local_acquire_dec(handle->ref,
+							       NULL);
+				minib_put_handle_mutex(handle);
+			}
+		}
 	}
 }
 
@@ -1054,7 +1194,6 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				       struct minib_proc *target,
 				       struct minib_transaction *t)
 {
-	struct minib_proc *proc = thread->proc;
 	struct minib_transaction_data *td = &t->data;
 	struct minib_object_ref *obj_ref;
 	u32 i = 0;
@@ -1067,12 +1206,11 @@ static int minib_translate_transaction(struct minib_thread *thread,
 			goto out_undo;
 		}
 
-		result = minib_translate_object_ref(obj_ref, proc, target);
+		result = minib_translate_object_ref(obj_ref, thread, target);
 		if (result)
 			goto out_undo;
 	}
 
-	t->translated = true;
 	return 0;
 
 out_undo:
@@ -1146,14 +1284,14 @@ static int minib_write_transaction(struct minib_thread *thread,
 		result = -ENOMEM;
 		goto out;
 	}
-	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL);
+	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL, NULL, true);
 
 	target_todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
 	if (!target_todo) {
 		result = -ENOMEM;
 		goto out_free_todo;
 	}
-	minib_init_todo(target_todo, MBR_TRANSACTION, transaction);
+	minib_init_todo(target_todo, MBR_TRANSACTION, transaction, NULL, true);
 
 	td = &transaction->data;
 	if (copy_from_user(td, buf, sizeof(*td))) {
@@ -1180,8 +1318,6 @@ static int minib_write_transaction(struct minib_thread *thread,
 						   td->target);
 			if (handle && minib_object_is_alive(handle->ref))
 				target = minib_get_object(handle->ref);
-
-			// TODO clean handle if its ref is dead.
 		}
 
 		// Search in proc's objects instead of handles
@@ -1251,8 +1387,8 @@ out_free_alloc:
 	if (td->size)
 		minib_free_alloc(target->proc, off, NULL);
 out_free_todo:
-	minib_free_todo(todo);
-	minib_free_todo(target_todo);
+	minib_release_todo(todo);
+	minib_release_todo(target_todo);
 out:
 	minib_put_transaction(transaction);
 	minib_put_object_mutex(target);
@@ -1297,7 +1433,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		result = -ENOMEM;
 		goto out;
 	}
-	minib_init_todo(target_todo, MBR_REPLY, reply);
+	minib_init_todo(target_todo, MBR_REPLY, reply, NULL, true);
 
 	td = &reply->data;
 	if (copy_from_user(td, buf, sizeof(*td))) {
@@ -1350,7 +1486,7 @@ out_free_alloc:
 	if (td->size)
 		minib_free_alloc(target->proc, off, NULL);
 out_free_todo:
-	minib_free_todo(target_todo);
+	minib_release_todo(target_todo);
 out:
 	minib_put_transaction(transaction);
 	minib_put_transaction(reply);
@@ -1429,6 +1565,8 @@ static int minib_do_work(struct minib_thread *thread,
 {
 	struct minib_todo *todo = NULL;
 	struct minib_transaction *t = NULL, *t2 = NULL;
+	struct minib_object *o = NULL;
+	struct minib_acquire_release acqrel;
 	u32 cmd, cmd_size;
 	u32 s = 0;
 	int result = 0;
@@ -1455,27 +1593,43 @@ static int minib_do_work(struct minib_thread *thread,
 			if (copy_to_user(rbuf + sizeof(cmd), &t->data,
 					 sizeof(t->data)))
 				goto undo_fault;
+
+			if (cmd == MBR_TRANSACTION) {
+				t->to = minib_get_thread(thread);
+				minib_thread_push_receiver_stack(thread, t);
+			} else if (cmd == MBR_REPLY) {
+				t2 = minib_thread_pop_sender_stack(thread);
+				minib_put_transaction(t2);
+				t2 = NULL;
+			}
 		}
 
-		switch (cmd) {
-		case MBR_TRANSACTION: {
-			t->to = minib_get_thread(thread);
-			minib_thread_push_receiver_stack(thread, t);
-			break;
-		}
-		case MBR_REPLY: {
-			t2 = minib_thread_pop_sender_stack(thread);
-			minib_put_transaction(t2);
-			t2 = NULL;
-			break;
-		}
-		default:
-			break;
+		o = todo->acqrel_obj;
+		if (o) {
+			scoped_guard(mutex, &o->acquire_mutex)
+			{
+				if (!o->todos) // Did we cancel the todo?
+					continue;
+
+				acqrel.ptr = (u64)(uintptr_t)o->ptr;
+				if (copy_to_user(rbuf + sizeof(cmd), &acqrel,
+						 sizeof(acqrel)))
+					goto undo_fault;
+
+				o->todos = NULL;
+				if (cmd == MBR_ACQUIRE) {
+					o->acquired = true;
+					o->acquire_pending = true;
+				} else if (cmd == MBR_RELEASE) {
+					o->acquired = false;
+					o->acquire_pending = false;
+				}
+			}
 		}
 
 		s += sizeof(cmd) + cmd_size;
 		rbuf += sizeof(cmd) + cmd_size;
-		minib_free_todo(todo);
+		minib_release_todo(todo);
 
 		// Stop work if todo has a transaction.
 		if (t)
@@ -1720,7 +1874,7 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		result = minib_ping(ubuf);
 		break;
 	case MINIB_SET_CTX_MANAGER:
-		result = minib_set_ctx_manager(proc, ubuf);
+		result = minib_set_ctx_manager(thread, ubuf);
 		break;
 	case MINIB_WRITE_READ:
 		result = minib_write_read(thread, ubuf);
@@ -1826,17 +1980,8 @@ out:
 
 static void __exit minib_exit(void)
 {
-	struct minib_object *release_obj = NULL;
-
 	minib_debug_destroy();
 	misc_deregister(&minib_misc);
-
-	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
-	{
-		release_obj = minib_context.ctx_manager.obj;
-		minib_context.ctx_manager.obj = NULL;
-	}
-	minib_put_object_mutex(release_obj);
 }
 
 module_init(minib_init);
