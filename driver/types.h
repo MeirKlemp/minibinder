@@ -115,6 +115,8 @@ struct minib_todo {
 	bool free_on_release;
 };
 
+// TODO guard against other procs releasing an object maliciously
+//      by adding an acquire counter to handles.
 struct minib_object {
 	void __user *ptr;
 	struct minib_proc *proc; // strong reference
