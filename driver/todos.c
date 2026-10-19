@@ -84,22 +84,30 @@ struct minib_todo *minib_todos_dequeue_item(struct minib_todos_queue *todos,
 }
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
-		     struct minib_transaction *t,
-		     struct minib_object *acqrel_obj, bool free_on_release)
+		     struct minib_transaction *t, struct minib_object *obj,
+		     bool free_on_release)
 {
 	todo->cmd = cmd;
 	todo->transaction = minib_get_transaction(t);
-	todo->acqrel_obj = minib_get_object(acqrel_obj);
+	todo->obj = minib_get_object(obj);
 	todo->free_on_release = free_on_release;
 	INIT_LIST_HEAD(&todo->node);
 }
 
 void minib_release_todo(struct minib_todo *todo)
 {
+	struct minib_transaction *t;
+	struct minib_object *o;
+
 	if (!todo)
 		return;
-	minib_put_transaction(todo->transaction);
-	minib_put_object_mutex(todo->acqrel_obj);
+
+	t = todo->transaction;
+	o = todo->obj;
+
 	if (todo->free_on_release)
 		kfree(todo);
+
+	minib_put_transaction(t);
+	minib_put_object_mutex(o);
 }

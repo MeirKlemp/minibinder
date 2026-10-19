@@ -109,7 +109,7 @@ static void minib_print_todos(struct seq_file *s,
 		}
 		case MBR_ACQUIRE:
 		case MBR_RELEASE: {
-			o = e->acqrel_obj;
+			o = e->obj;
 			seq_printf(s, ": ptr=0x%p %sproc=%u ref=%u\n", o->ptr,
 				   minib_proc_is_alive(o->proc) ? "" : "dead ",
 				   pid_nr(o->proc->pid),

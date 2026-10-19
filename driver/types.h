@@ -113,7 +113,7 @@ struct minib_todo {
 	struct list_head node;
 	u32 cmd;
 	struct minib_transaction *transaction;
-	struct minib_object *acqrel_obj;
+	struct minib_object *obj;
 	bool free_on_release;
 };
 
@@ -165,8 +165,8 @@ void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd,
-		     struct minib_transaction *t,
-		     struct minib_object *acqrel_obj, bool free_on_release);
+		     struct minib_transaction *t, struct minib_object *obj,
+		     bool free_on_release);
 void minib_release_todo(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);

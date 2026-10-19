@@ -745,7 +745,7 @@ static void __minib_object_acquire_dec(struct minib_object *obj, bool local,
 		else
 			obj->procs_acquire_nr--;
 
-		if (!obj->local_acquire_nr || !obj->procs_acquire_nr)
+		if (obj->local_acquire_nr || obj->procs_acquire_nr)
 			return;
 
 		if (obj->todos) {
@@ -1694,6 +1694,8 @@ static int minib_do_work(struct minib_thread *thread,
 	u32 s = 0;
 	int result = 0;
 
+	memset(&obj_ref, 0, sizeof(obj_ref));
+
 	while (s < size) {
 		todo = minib_todos_dequeue(todos);
 		if (!todo)
@@ -1727,13 +1729,14 @@ static int minib_do_work(struct minib_thread *thread,
 			}
 		}
 
-		o = todo->acqrel_obj;
+		o = todo->obj;
 		if (o) {
 			scoped_guard(mutex, &o->acquire_mutex)
 			{
 				if (!o->todos) // Did we cancel the todo?
 					continue;
 
+				obj_ref.type = MINIB_PTR;
 				obj_ref.ptr = (u64)(uintptr_t)o->ptr;
 				if (copy_to_user(rbuf + sizeof(cmd), &obj_ref,
 						 sizeof(obj_ref)))
