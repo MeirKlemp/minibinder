@@ -136,6 +136,11 @@ static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
 		seq_indent(s, indent + 1);
 		minib_print_transaction(s, t);
 
+		if (t->from == t->to) { // from = to = thread
+			seq_indent(s, indent + 1);
+			minib_print_transaction(s, t);
+		}
+
 		if (t->from == thread)
 			t = t->from_parent;
 		else
@@ -211,6 +216,7 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 	struct rb_node *node;
 	struct minib_u64_node *e;
 	struct minib_handle *h;
+	u32 procs_acquire_nr = 0;
 
 	seq_indent(s, indent);
 	seq_puts(s, "handles:\n");
@@ -231,13 +237,18 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		h = container_of(e, struct minib_handle, node_by_nr);
 
+		scoped_guard(mutex, &h->acquire_mutex)
+		{
+			procs_acquire_nr = h->procs_acquire_nr;
+		}
+
 		seq_indent(s, indent + 1);
 		seq_printf(s, "%llu: ", h->nr);
 		if (!minib_object_is_alive(h->ref))
 			seq_puts(s, "dead ");
-		seq_printf(s, "pid=%u object=0x%p ref=%u\n",
+		seq_printf(s, "pid=%u object=0x%p procs=%u ref=%u\n",
 			   pid_nr(h->ref->proc->pid), h->ref->ptr,
-			   kref_read(&h->refcount));
+			   procs_acquire_nr, kref_read(&h->refcount));
 	}
 }
 

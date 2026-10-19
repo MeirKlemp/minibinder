@@ -24,7 +24,9 @@
  * * never nest locking two minib_proc locks
  * * minib_context locks before minib_proc locks
  * * minib_context and minib_proc locks before minib_thread locks
- * * minib_context and minib_proc locks before minib_object locks
+ * * minib_context, minib_proc locks before minib_handle locks
+ * * minib_context, minib_proc and minib_handle locks before minib_object
+ *   locks
  * * minib_object locks before minib_todos_queue locks
  */
 
@@ -115,8 +117,6 @@ struct minib_todo {
 	bool free_on_release;
 };
 
-// TODO guard against other procs releasing an object maliciously
-//      by adding an acquire counter to handles.
 struct minib_object {
 	void __user *ptr;
 	struct minib_proc *proc; // strong reference
@@ -139,6 +139,9 @@ struct minib_handle {
 	struct minib_object *ref; // strong reference
 	struct minib_proc *proc; // strong reference
 	struct kref refcount;
+
+	struct mutex acquire_mutex;
+	u32 procs_acquire_nr;
 };
 
 struct minib_ctx_manager {

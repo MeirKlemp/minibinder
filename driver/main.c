@@ -18,6 +18,7 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/uaccess.h>
+#include <linux/limits.h>
 
 #include <uapi/minibinder.h>
 #include <uapi/minibinder_flags.h>
@@ -43,11 +44,7 @@ static inline void minib_transaction_put_handles(struct minib_proc *target,
 }
 static void minib_object_local_acquire_inc(struct minib_object *obj,
 					   struct minib_todos_queue *todos);
-static void minib_object_procs_acquire_inc(struct minib_object *obj,
-					   struct minib_todos_queue *todos);
 static void minib_object_local_acquire_dec(struct minib_object *obj,
-					   struct minib_todos_queue *todos);
-static void minib_object_procs_acquire_dec(struct minib_object *obj,
 					   struct minib_todos_queue *todos);
 
 struct minib_context minib_context = {
@@ -783,6 +780,45 @@ minib_object_procs_acquire_dec(struct minib_object *obj,
 	__minib_object_acquire_dec(obj, false, todos);
 }
 
+static int minib_handle_procs_acquire_inc(struct minib_handle *handle)
+{
+	if (!handle)
+		return -EINVAL;
+
+	scoped_guard(mutex, &handle->acquire_mutex)
+	{
+		if (handle->procs_acquire_nr == U32_MAX)
+			return -ERANGE;
+		handle->procs_acquire_nr++;
+		minib_object_procs_acquire_inc(handle->ref, NULL);
+		if (handle->procs_acquire_nr == 1)
+			minib_get_handle(handle);
+	}
+
+	return 0;
+}
+
+static int minib_handle_procs_acquire_dec(struct minib_handle *handle)
+{
+	struct minib_handle *release_handle = NULL;
+
+	if (!handle)
+		return -EINVAL;
+
+	scoped_guard(mutex, &handle->acquire_mutex)
+	{
+		if (handle->procs_acquire_nr == 0)
+			return -ERANGE;
+		handle->procs_acquire_nr--;
+		minib_object_procs_acquire_dec(handle->ref, NULL);
+		if (handle->procs_acquire_nr == 0)
+			release_handle = handle;
+	}
+
+	minib_put_handle_mutex(release_handle);
+	return 0;
+}
+
 static int minib_insert_handle(struct rb_root *tree_by_nr,
 			       struct rb_root *tree_by_obj,
 			       struct minib_handle *h)
@@ -851,6 +887,8 @@ static int minib_create_handle(struct minib_handle **handle,
 	minib_u64_node_init(&h->node_by_nr, h->nr);
 	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
 	kref_init(&h->refcount);
+	mutex_init(&h->acquire_mutex);
+	h->procs_acquire_nr = 0;
 
 	result = minib_insert_handle(&proc->handles_by_nr,
 				     &proc->handles_by_obj, h);
@@ -1567,10 +1605,9 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 }
 
 static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
-				 bool acquire, bool release, bool acquire_done)
+				 bool acquire, bool release)
 {
 	struct minib_object_ref obj_ref;
-	struct minib_todos_queue *todos = NULL;
 	struct minib_object *obj = NULL;
 	struct minib_handle *handle = NULL;
 	int result = 0;
@@ -1584,43 +1621,64 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		{
 			obj = minib_find_object(&thread->proc->objects,
 						obj_ref.ptr);
+			if (!obj)
+				return -EINVAL;
 			minib_get_object(obj);
 		}
-		if (!obj)
-			return -EINVAL;
-		todos = &thread->todos;
+		if (acquire)
+			minib_object_procs_acquire_inc(obj, NULL);
+		if (release)
+			minib_object_procs_acquire_dec(obj, NULL);
+		minib_put_object_mutex(obj);
 		break;
 	case MINIB_HANDLE:
 		scoped_guard(mutex, &thread->proc->handles_mutex)
 		{
 			handle = minib_find_handle(&thread->proc->handles_by_nr,
 						   obj_ref.ptr);
+			if (!handle)
+				return -EINVAL;
 			minib_get_handle(handle);
 		}
-		if (!handle)
-			return -EINVAL;
-		obj = handle->ref;
+		if (acquire)
+			result = minib_handle_procs_acquire_inc(handle);
+		if (release)
+			result = minib_handle_procs_acquire_dec(handle);
+		minib_put_handle_mutex(handle);
 		break;
 	default:
 		return -EINVAL;
 	}
 
-	if (acquire)
-		minib_object_procs_acquire_inc(obj, todos);
-	if (release)
-		minib_object_procs_acquire_dec(obj, todos);
+	return result;
+}
 
-	if (acquire_done) {
-		scoped_guard(mutex, &obj->acquire_mutex)
-		{
-			obj->acquire_pending = false;
-		}
+static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
+{
+	struct minib_object_ref obj_ref;
+	struct minib_object *obj = NULL;
+	int result = 0;
+
+	if (copy_from_user(&obj_ref, buf, sizeof(obj_ref)))
+		return -EFAULT;
+
+	if (obj_ref.type != MINIB_PTR)
+		return -EINVAL;
+
+	scoped_guard(mutex, &thread->proc->objects_mutex)
+	{
+		obj = minib_find_object(&thread->proc->objects, obj_ref.ptr);
+		if (!obj)
+			return -EINVAL;
+		minib_get_object(obj);
 	}
 
-	if (handle)
-		minib_put_handle_mutex(handle);
-	else
-		minib_put_object_mutex(obj);
+	scoped_guard(mutex, &obj->acquire_mutex)
+	{
+		obj->acquire_pending = false;
+	}
+
+	minib_put_object_mutex(obj);
 	return result;
 }
 
@@ -1690,6 +1748,11 @@ static int minib_do_work(struct minib_thread *thread,
 					o->acquire_pending = false;
 				}
 			}
+
+			if (cmd == MBR_ACQUIRE)
+				minib_get_object(o);
+			else if (cmd == MBR_RELEASE)
+				minib_put_object_mutex(o);
 		}
 
 		s += sizeof(cmd) + cmd_size;
@@ -1779,19 +1842,18 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			case MBC_ACQUIRE: {
 				result = minib_acquire_release(
 					thread, wbuf + sizeof(cmd),
-					true /* acquire */, false, false);
+					true /* acquire */, false);
 				break;
 			}
 			case MBC_ACQUIRE_DONE: {
-				result = minib_acquire_release(
-					thread, wbuf + sizeof(cmd), false,
-					false, true /* acquire_done */);
+				result = minib_acquire_done(thread,
+							    wbuf + sizeof(cmd));
 				break;
 			}
 			case MBC_RELEASE: {
 				result = minib_acquire_release(
 					thread, wbuf + sizeof(cmd), false,
-					true /* release */, false);
+					true /* release */);
 				break;
 			}
 			default:
