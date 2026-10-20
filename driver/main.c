@@ -44,8 +44,14 @@ static inline void minib_transaction_put_handles(struct minib_proc *target,
 }
 static void minib_object_local_acquire_inc(struct minib_object *obj,
 					   struct minib_todos_queue *todos);
+static void minib_object_procs_acquire_inc(struct minib_object *obj,
+					   struct minib_todos_queue *todos,
+					   u32 nr);
 static void minib_object_local_acquire_dec(struct minib_object *obj,
 					   struct minib_todos_queue *todos);
+static void minib_object_procs_acquire_dec(struct minib_object *obj,
+					   struct minib_todos_queue *todos,
+					   u32 nr);
 
 struct minib_context minib_context = {
 	.ctx_manager = {
@@ -149,6 +155,10 @@ static void minib_release_handle(struct kref *ref)
 	minib_u64_erase(&h->proc->handles_by_nr, &h->node_by_nr);
 	minib_u64_erase(&h->proc->handles_by_obj, &h->node_by_obj);
 	mutex_unlock(&h->proc->handles_mutex);
+
+	if (h->procs_acquire_nr)
+		minib_object_procs_acquire_dec(h->ref, NULL,
+					       h->procs_acquire_nr);
 
 	minib_put_object_mutex(h->ref);
 	minib_put_proc(h->proc);
@@ -675,7 +685,7 @@ static bool minib_object_in_proc(struct minib_object *obj,
 
 // If todos not set, use the obj's proc todos.
 static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
-				       struct minib_todos_queue *todos)
+				       struct minib_todos_queue *todos, u32 nr)
 {
 	struct minib_todo release_todo;
 
@@ -685,9 +695,9 @@ static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
 	scoped_guard(mutex, &obj->acquire_mutex)
 	{
 		if (local)
-			obj->local_acquire_nr++;
+			obj->local_acquire_nr += nr;
 		else
-			obj->procs_acquire_nr++;
+			obj->procs_acquire_nr += nr;
 
 		bool local_send_acquire = obj->local_acquire_nr == 1 &&
 					  obj->procs_acquire_nr == 0;
@@ -720,18 +730,18 @@ static inline void
 minib_object_local_acquire_inc(struct minib_object *obj,
 			       struct minib_todos_queue *todos)
 {
-	__minib_object_acquire_inc(obj, true, todos);
+	__minib_object_acquire_inc(obj, true, todos, 1);
 }
 static inline void
 minib_object_procs_acquire_inc(struct minib_object *obj,
-			       struct minib_todos_queue *todos)
+			       struct minib_todos_queue *todos, u32 nr)
 {
-	__minib_object_acquire_inc(obj, false, todos);
+	__minib_object_acquire_inc(obj, false, todos, nr);
 }
 
 // If todos not set, use the obj's proc todos.
 static void __minib_object_acquire_dec(struct minib_object *obj, bool local,
-				       struct minib_todos_queue *todos)
+				       struct minib_todos_queue *todos, u32 nr)
 {
 	struct minib_todo release_todo;
 
@@ -741,9 +751,9 @@ static void __minib_object_acquire_dec(struct minib_object *obj, bool local,
 	scoped_guard(mutex, &obj->acquire_mutex)
 	{
 		if (local)
-			obj->local_acquire_nr--;
+			obj->local_acquire_nr -= nr;
 		else
-			obj->procs_acquire_nr--;
+			obj->procs_acquire_nr -= nr;
 
 		if (obj->local_acquire_nr || obj->procs_acquire_nr)
 			return;
@@ -771,13 +781,13 @@ static inline void
 minib_object_local_acquire_dec(struct minib_object *obj,
 			       struct minib_todos_queue *todos)
 {
-	__minib_object_acquire_dec(obj, true, todos);
+	__minib_object_acquire_dec(obj, true, todos, 1);
 }
 static inline void
 minib_object_procs_acquire_dec(struct minib_object *obj,
-			       struct minib_todos_queue *todos)
+			       struct minib_todos_queue *todos, u32 nr)
 {
-	__minib_object_acquire_dec(obj, false, todos);
+	__minib_object_acquire_dec(obj, false, todos, nr);
 }
 
 static int minib_handle_procs_acquire_inc(struct minib_handle *handle)
@@ -790,7 +800,7 @@ static int minib_handle_procs_acquire_inc(struct minib_handle *handle)
 		if (handle->procs_acquire_nr == U32_MAX)
 			return -ERANGE;
 		handle->procs_acquire_nr++;
-		minib_object_procs_acquire_inc(handle->ref, NULL);
+		minib_object_procs_acquire_inc(handle->ref, NULL, 1);
 		if (handle->procs_acquire_nr == 1)
 			minib_get_handle(handle);
 	}
@@ -810,7 +820,7 @@ static int minib_handle_procs_acquire_dec(struct minib_handle *handle)
 		if (handle->procs_acquire_nr == 0)
 			return -ERANGE;
 		handle->procs_acquire_nr--;
-		minib_object_procs_acquire_dec(handle->ref, NULL);
+		minib_object_procs_acquire_dec(handle->ref, NULL, 1);
 		if (handle->procs_acquire_nr == 0)
 			release_handle = handle;
 	}
@@ -1626,9 +1636,9 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 			minib_get_object(obj);
 		}
 		if (acquire)
-			minib_object_procs_acquire_inc(obj, NULL);
+			minib_object_procs_acquire_inc(obj, NULL, 1);
 		if (release)
-			minib_object_procs_acquire_dec(obj, NULL);
+			minib_object_procs_acquire_dec(obj, NULL, 1);
 		minib_put_object_mutex(obj);
 		break;
 	case MINIB_HANDLE:
