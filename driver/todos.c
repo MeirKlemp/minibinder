@@ -78,6 +78,7 @@ struct minib_todo *minib_todos_dequeue_item(struct minib_todos_queue *todos,
 
 	if (item && !list_empty(&item->node)) {
 		list_del_init(&item->node);
+		todos->items--;
 		return item;
 	}
 	return NULL;
