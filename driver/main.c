@@ -681,15 +681,14 @@ static bool minib_object_in_proc(struct minib_object *obj,
 	return obj->proc == proc;
 }
 
-// TODO merge minib_object_acquire dec and inc.
-
 // If todos not set, use the obj's proc todos.
-static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
-				       struct minib_todos_queue *todos, u32 nr)
+static void __minib_object_acquire(struct minib_object *obj, bool local,
+				   struct minib_todos_queue *todos, s32 nr)
 {
 	struct minib_todo release_todo;
+	u32 cmd, undo_cmd;
 
-	if (!obj)
+	if (!obj || !nr)
 		return;
 
 	scoped_guard(mutex, &obj->acquire_mutex)
@@ -699,16 +698,26 @@ static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
 		else
 			obj->procs_acquire_nr += nr;
 
-		bool local_send_acquire = obj->local_acquire_nr == 1 &&
-					  obj->procs_acquire_nr == 0;
-		bool procs_send_acquire = obj->local_acquire_nr == 0 &&
-					  obj->procs_acquire_nr == 1;
+		if (nr < 0) {
+			if (obj->local_acquire_nr || obj->procs_acquire_nr)
+				return;
 
-		if (!local_send_acquire && !procs_send_acquire)
-			return;
+			cmd = MBR_RELEASE;
+			undo_cmd = MBR_ACQUIRE;
+		} else {
+			bool local_send_acquire = obj->local_acquire_nr == 1 &&
+						  obj->procs_acquire_nr == 0;
+			bool procs_send_acquire = obj->local_acquire_nr == 0 &&
+						  obj->procs_acquire_nr == 1;
+			if (!local_send_acquire && !procs_send_acquire)
+				return;
+
+			cmd = MBR_ACQUIRE;
+			undo_cmd = MBR_RELEASE;
+		}
 
 		if (obj->todos) {
-			if (obj->todo.cmd == MBR_RELEASE) {
+			if (obj->todo.cmd == undo_cmd) {
 				minib_todos_dequeue_item(obj->todos,
 							 &obj->todo);
 				obj->todos = NULL;
@@ -719,7 +728,7 @@ static void __minib_object_acquire_inc(struct minib_object *obj, bool local,
 		}
 
 		obj->todos = todos ? todos : &obj->proc->todos;
-		minib_init_todo(&obj->todo, MBR_ACQUIRE, NULL, obj, false);
+		minib_init_todo(&obj->todo, cmd, NULL, obj, false);
 		minib_todos_enqueue(obj->todos, &obj->todo);
 	}
 	return;
@@ -730,64 +739,35 @@ static inline void
 minib_object_local_acquire_inc(struct minib_object *obj,
 			       struct minib_todos_queue *todos)
 {
-	__minib_object_acquire_inc(obj, true, todos, 1);
+	__minib_object_acquire(obj, true, todos, 1);
 }
 static inline void
 minib_object_procs_acquire_inc(struct minib_object *obj,
 			       struct minib_todos_queue *todos, u32 nr)
 {
-	__minib_object_acquire_inc(obj, false, todos, nr);
-}
-
-// If todos not set, use the obj's proc todos.
-static void __minib_object_acquire_dec(struct minib_object *obj, bool local,
-				       struct minib_todos_queue *todos, u32 nr)
-{
-	struct minib_todo release_todo;
-
-	if (!obj)
-		return;
-
-	scoped_guard(mutex, &obj->acquire_mutex)
-	{
-		if (local)
-			obj->local_acquire_nr -= nr;
-		else
-			obj->procs_acquire_nr -= nr;
-
-		if (obj->local_acquire_nr || obj->procs_acquire_nr)
-			return;
-
-		if (obj->todos) {
-			if (obj->todo.cmd == MBR_ACQUIRE) {
-				minib_todos_dequeue_item(obj->todos,
-							 &obj->todo);
-				obj->todos = NULL;
-				release_todo = obj->todo;
-				goto out_release_todo;
-			}
-			return;
-		}
-
-		obj->todos = todos ? todos : &obj->proc->todos;
-		minib_init_todo(&obj->todo, MBR_RELEASE, NULL, obj, false);
-		minib_todos_enqueue(obj->todos, &obj->todo);
+	if (nr <= S32_MAX)
+		__minib_object_acquire(obj, false, todos, nr);
+	else {
+		__minib_object_acquire(obj, false, todos, S32_MAX);
+		__minib_object_acquire(obj, false, todos, nr - S32_MAX);
 	}
-	return;
-out_release_todo:
-	minib_release_todo(&release_todo);
 }
 static inline void
 minib_object_local_acquire_dec(struct minib_object *obj,
 			       struct minib_todos_queue *todos)
 {
-	__minib_object_acquire_dec(obj, true, todos, 1);
+	__minib_object_acquire(obj, true, todos, -1);
 }
 static inline void
 minib_object_procs_acquire_dec(struct minib_object *obj,
 			       struct minib_todos_queue *todos, u32 nr)
 {
-	__minib_object_acquire_dec(obj, false, todos, nr);
+	if (nr <= S32_MAX)
+		__minib_object_acquire(obj, false, todos, -(s32)nr);
+	else {
+		__minib_object_acquire(obj, false, todos, -S32_MAX);
+		__minib_object_acquire(obj, false, todos, -(s32)(nr - S32_MAX));
+	}
 }
 
 static int minib_handle_procs_acquire_inc(struct minib_handle *handle)
