@@ -433,7 +433,7 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	thread->tid = get_pid(tid);
 	kref_init(&thread->refcount);
 	minib_pid_node_init(&thread->node, pid_nr(tid));
-	minib_todos_init(&thread->todos, MINIB_MAX_THREAD_TODOS);
+	minib_todos_init(&thread->todos);
 	thread->transaction_stack = NULL;
 	mutex_init(&thread->ts_mutex);
 	thread->nr_transactions = 0;
@@ -572,6 +572,15 @@ static bool minib_waiting_for_reply(struct minib_thread *t)
 		return false;
 
 	return t == stack->from;
+}
+
+static bool minib_can_push_stack(struct minib_thread *t)
+{
+	if (!t)
+		return false;
+
+	guard(mutex)(&t->ts_mutex);
+	return t->nr_transactions <= MINIB_MAX_THREAD_TRANSACTIONS;
 }
 
 static void minib_release_object(struct kref *ref)
@@ -730,6 +739,8 @@ static void __minib_object_acquire(struct minib_object *obj, bool local,
 		obj->todos = todos ? todos : &obj->proc->todos;
 		minib_init_todo(&obj->todo, cmd, NULL, obj, false);
 		minib_todos_enqueue(obj->todos, &obj->todo);
+		if (obj->todos == &obj->proc->todos)
+			minib_wakeup_looper(obj->proc);
 	}
 	return;
 out_release_todo:
@@ -1302,7 +1313,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	if (!minib_todos_can_enqueue(&thread->todos)) {
+	if (!minib_can_push_stack(thread)) {
 		result = -ENOSPC;
 		goto out;
 	}
@@ -1926,7 +1937,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 	minib_pid_node_init(&proc->node, pid_nr(proc->pid));
 	mutex_init(&proc->threads_mutex);
 	proc->threads = RB_ROOT;
-	minib_todos_init(&proc->todos, MINIB_MAX_TODOS);
+	minib_todos_init(&proc->todos);
 	init_waitqueue_head(&proc->rq);
 	mutex_init(&proc->objects_mutex);
 	proc->objects = RB_ROOT;

@@ -32,9 +32,7 @@
 
 // TODO create freelists for frequently created types here.
 
-#define MINIB_MAX_TODOS 1024
-#define MINIB_MAX_THREAD_TODOS 128
-#define MINIB_MAX_OBJECTS 1024
+#define MINIB_MAX_THREAD_TRANSACTIONS 64
 
 #define MINIB_MMAP_MAX_SIZE (1UL << 20)
 #define MINIB_MMAP_MAX_PAGES (MINIB_MMAP_MAX_SIZE >> PAGE_SHIFT)

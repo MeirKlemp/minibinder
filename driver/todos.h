@@ -9,23 +9,15 @@ struct minib_todos_queue {
 	spinlock_t lock;
 	struct list_head head;
 	u32 items;
-	// TODO remove max and set maximum transactions in proc.
-	u32 max;
 };
 
 struct minib_todo;
 
-static inline void minib_todos_init(struct minib_todos_queue *todos, u32 max)
+static inline void minib_todos_init(struct minib_todos_queue *todos)
 {
 	spin_lock_init(&todos->lock);
 	INIT_LIST_HEAD(&todos->head);
 	todos->items = 0;
-	todos->max = max;
-}
-
-static inline bool minib_todos_can_enqueue(struct minib_todos_queue *todos)
-{
-	return todos && todos->items < todos->max;
 }
 
 void minib_todos_clear(struct minib_todos_queue *todos);

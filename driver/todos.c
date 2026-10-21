@@ -25,9 +25,6 @@ int minib_todos_enqueue(struct minib_todos_queue *todos,
 {
 	guard(spinlock)(&todos->lock);
 
-	if (todos->items >= todos->max)
-		return -ENOSPC;
-
 	list_add_tail(&todo->node, &todos->head);
 	todos->items++;
 	return 0;
