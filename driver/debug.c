@@ -196,7 +196,7 @@ static void minib_print_objects(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		o = container_of(e, struct minib_object, node);
 
-		scoped_guard(mutex, &o->acquire_mutex)
+		scoped_guard(spinlock, &o->acquire_lock)
 		{
 			seq_indent(s, indent + 1);
 			seq_printf(s, "0x%p:%s%s%s local=%u procs=%u ref=%u\n",
@@ -237,7 +237,7 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		h = container_of(e, struct minib_handle, node_by_nr);
 
-		scoped_guard(mutex, &h->acquire_mutex)
+		scoped_guard(spinlock, &h->acquire_lock)
 		{
 			procs_acquire_nr = h->procs_acquire_nr;
 		}

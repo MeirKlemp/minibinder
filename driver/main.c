@@ -32,6 +32,8 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
+#define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
+
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
 static void minib_transaction_put_handles_range(struct minib_proc *target,
@@ -660,7 +662,7 @@ static int minib_create_object(struct minib_object **obj,
 	o->proc = minib_get_proc(proc);
 	minib_u64_node_init(&o->node, ptr);
 	kref_init(&o->refcount);
-	mutex_init(&o->acquire_mutex);
+	spin_lock_init(&o->acquire_lock);
 	o->todos = NULL;
 	o->local_acquire_nr = 0;
 	o->procs_acquire_nr = 0;
@@ -694,13 +696,15 @@ static bool minib_object_in_proc(struct minib_object *obj,
 static void __minib_object_acquire(struct minib_object *obj, bool local,
 				   struct minib_todos_queue *todos, s32 nr)
 {
-	struct minib_todo release_todo;
-	u32 cmd, undo_cmd;
+	struct minib_object *release_obj = NULL;
 
 	if (!obj || !nr)
 		return;
 
-	scoped_guard(mutex, &obj->acquire_mutex)
+	if (!todos)
+		todos = &obj->proc->todos;
+
+	scoped_guard(spinlock, &obj->acquire_lock)
 	{
 		if (local)
 			obj->local_acquire_nr += nr;
@@ -710,9 +714,6 @@ static void __minib_object_acquire(struct minib_object *obj, bool local,
 		if (nr < 0) {
 			if (obj->local_acquire_nr || obj->procs_acquire_nr)
 				return;
-
-			cmd = MBR_RELEASE;
-			undo_cmd = MBR_ACQUIRE;
 		} else {
 			bool local_send_acquire = obj->local_acquire_nr == 1 &&
 						  obj->procs_acquire_nr == 0;
@@ -720,31 +721,22 @@ static void __minib_object_acquire(struct minib_object *obj, bool local,
 						  obj->procs_acquire_nr == 1;
 			if (!local_send_acquire && !procs_send_acquire)
 				return;
-
-			cmd = MBR_ACQUIRE;
-			undo_cmd = MBR_RELEASE;
 		}
 
-		if (obj->todos) {
-			if (obj->todo.cmd == undo_cmd) {
-				minib_todos_dequeue_item(obj->todos,
-							 &obj->todo);
-				obj->todos = NULL;
-				release_todo = obj->todo;
-				goto out_release_todo;
-			}
-			return;
+		if (obj->todos && obj->todos != todos) {
+			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
+				return;
+			release_obj = obj; // put obj of todo
 		}
 
-		obj->todos = todos ? todos : &obj->proc->todos;
-		minib_init_todo(&obj->todo, cmd, NULL, obj, false);
+		obj->todos = todos;
+		minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL, obj,
+				false);
 		minib_todos_enqueue(obj->todos, &obj->todo);
 		if (obj->todos == &obj->proc->todos)
 			minib_wakeup_looper(obj->proc);
 	}
-	return;
-out_release_todo:
-	minib_release_todo(&release_todo);
+	minib_put_object_mutex(release_obj);
 }
 static inline void
 minib_object_local_acquire_inc(struct minib_object *obj,
@@ -786,7 +778,7 @@ static int minib_handle_procs_acquire_inc(struct minib_handle *handle)
 	if (!handle)
 		return -EINVAL;
 
-	scoped_guard(mutex, &handle->acquire_mutex)
+	scoped_guard(spinlock, &handle->acquire_lock)
 	{
 		if (handle->procs_acquire_nr == U32_MAX)
 			return -ERANGE;
@@ -806,7 +798,7 @@ static int minib_handle_procs_acquire_dec(struct minib_handle *handle)
 	if (!handle)
 		return -EINVAL;
 
-	scoped_guard(mutex, &handle->acquire_mutex)
+	scoped_guard(spinlock, &handle->acquire_lock)
 	{
 		if (handle->procs_acquire_nr == 0)
 			return -ERANGE;
@@ -888,7 +880,7 @@ static int minib_create_handle(struct minib_handle **handle,
 	minib_u64_node_init(&h->node_by_nr, h->nr);
 	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
 	kref_init(&h->refcount);
-	mutex_init(&h->acquire_mutex);
+	spin_lock_init(&h->acquire_lock);
 	h->procs_acquire_nr = 0;
 
 	result = minib_insert_handle(&proc->handles_by_nr,
@@ -1674,7 +1666,7 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 		minib_get_object(obj);
 	}
 
-	scoped_guard(mutex, &obj->acquire_mutex)
+	scoped_guard(spinlock, &obj->acquire_lock)
 	{
 		obj->acquire_pending = false;
 	}
@@ -1683,110 +1675,164 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 	return result;
 }
 
+static int minib_write_cmd(void __user *target, u32 size, u32 cmd,
+			   void *cmd_buf, u32 cmd_buf_size, u32 *out_size)
+{
+	u32 cmd_size = _IOC_SIZE(cmd);
+
+	*out_size = 0;
+
+	if (unlikely(cmd_size != cmd_buf_size)) {
+		WARN_ON_ONCE(1);
+		return -EINVAL;
+	}
+
+	if (sizeof(cmd) + cmd_size > size)
+		return -ENOSPC;
+
+	if (copy_to_user(target, &cmd, sizeof(cmd)))
+		return -EFAULT;
+
+	if (cmd_buf && copy_to_user(target + sizeof(cmd), cmd_buf, cmd_size))
+		return -EFAULT;
+
+	*out_size = sizeof(cmd) + cmd_size;
+	return 0;
+}
+
+static int minib_do_transaction_work(struct minib_thread *thread, u32 cmd,
+				     struct minib_transaction *t,
+				     void __user *rbuf, u32 size, u32 *out_size)
+{
+	struct minib_transaction *t2 = NULL;
+	int result = 0;
+
+	t->data.sender_euid = from_kuid_munged(current_user_ns(), t->from_euid);
+	t->data.sender_pid = pid_vnr(t->from->proc->pid);
+
+	result = minib_write_cmd(rbuf, size, cmd, &t->data, sizeof(t->data),
+				 out_size);
+	if (result)
+		goto undo;
+
+	if (cmd == MBR_TRANSACTION) {
+		t->to = minib_get_thread(thread);
+		minib_thread_push_receiver_stack(thread, t);
+	} else if (cmd == MBR_REPLY) {
+		t2 = minib_thread_pop_sender_stack(thread);
+		minib_put_transaction(t2);
+		t2 = NULL;
+	}
+
+	return 0;
+
+undo:
+	t->data.sender_euid = 0;
+	t->data.sender_pid = 0;
+	return result;
+}
+
+static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
+				struct minib_object *o, void __user *rbuf,
+				u32 size, u32 *out_size)
+{
+	struct minib_object_ref obj_ref = {
+		.ptr = (u64)(uintptr_t)o->ptr,
+		.type = MINIB_PTR,
+		.__pad = 0,
+	};
+	bool acquire = false;
+	int result = 0;
+
+	scoped_guard(spinlock, &o->acquire_lock)
+	{
+		o->todos = NULL;
+		acquire = o->local_acquire_nr || o->procs_acquire_nr;
+		if (acquire && !o->acquired)
+			cmd = MBR_ACQUIRE;
+		else if (!acquire && o->acquired)
+			cmd = MBR_RELEASE;
+		else {
+			*out_size = 0;
+			return 0;
+		}
+	}
+
+	result = minib_write_cmd(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
+				 out_size);
+	if (result)
+		return result;
+
+	scoped_guard(spinlock, &o->acquire_lock)
+	{
+		o->acquired = cmd == MBR_ACQUIRE;
+	}
+
+	if (cmd == MBR_ACQUIRE)
+		minib_get_object(o);
+	else if (cmd == MBR_RELEASE)
+		minib_put_object_mutex(o);
+
+	return 0;
+}
+
 static int minib_do_work(struct minib_thread *thread,
 			 struct minib_todos_queue *todos, void __user *rbuf,
 			 u32 size, u32 *out_size)
 {
 	struct minib_todo *todo = NULL;
-	struct minib_transaction *t = NULL, *t2 = NULL;
-	struct minib_object *o = NULL;
-	struct minib_object_ref obj_ref;
-	u32 cmd, cmd_size;
-	u32 s = 0;
+	u32 s = 0, wrote = 0;
 	int result = 0;
-
-	memset(&obj_ref, 0, sizeof(obj_ref));
+	bool break_now = false;
 
 	while (s < size) {
 		todo = minib_todos_dequeue(todos);
 		if (!todo)
 			break;
 
-		cmd = todo->cmd;
-		cmd_size = _IOC_SIZE(cmd);
-		if (s + sizeof(cmd) + cmd_size > size)
-			goto undo;
-
-		if (copy_to_user(rbuf, &cmd, sizeof(cmd)))
-			goto undo_fault;
-
-		t = todo->transaction;
-		if (t) {
-			t->data.sender_euid = from_kuid_munged(
-				current_user_ns(), t->from_euid);
-			t->data.sender_pid = pid_vnr(t->from->proc->pid);
-
-			if (copy_to_user(rbuf + sizeof(cmd), &t->data,
-					 sizeof(t->data)))
-				goto undo_fault;
-
-			if (cmd == MBR_TRANSACTION) {
-				t->to = minib_get_thread(thread);
-				minib_thread_push_receiver_stack(thread, t);
-			} else if (cmd == MBR_REPLY) {
-				t2 = minib_thread_pop_sender_stack(thread);
-				minib_put_transaction(t2);
-				t2 = NULL;
-			}
+		if (todo->transaction) {
+			result = minib_do_transaction_work(thread, todo->cmd,
+							   todo->transaction,
+							   rbuf, size, &wrote);
+			if (result)
+				goto undo;
+			break_now = true;
+		} else if (todo->obj) {
+			result = minib_do_object_work(thread, todo->cmd,
+						      todo->obj, rbuf, size,
+						      &wrote);
+			if (result)
+				goto undo;
+		} else {
+			result = minib_write_cmd(rbuf, size, todo->cmd, NULL, 0,
+						 &wrote);
 		}
 
-		o = todo->obj;
-		if (o) {
-			scoped_guard(mutex, &o->acquire_mutex)
-			{
-				if (!o->todos) // Did we cancel the todo?
-					continue;
-
-				obj_ref.type = MINIB_PTR;
-				obj_ref.ptr = (u64)(uintptr_t)o->ptr;
-				if (copy_to_user(rbuf + sizeof(cmd), &obj_ref,
-						 sizeof(obj_ref)))
-					goto undo_fault;
-
-				o->todos = NULL;
-				if (cmd == MBR_ACQUIRE) {
-					o->acquired = true;
-					o->acquire_pending = true;
-				} else if (cmd == MBR_RELEASE) {
-					o->acquired = false;
-					o->acquire_pending = false;
-				}
-			}
-
-			if (cmd == MBR_ACQUIRE)
-				minib_get_object(o);
-			else if (cmd == MBR_RELEASE)
-				minib_put_object_mutex(o);
-		}
-
-		s += sizeof(cmd) + cmd_size;
-		rbuf += sizeof(cmd) + cmd_size;
+		s += wrote;
+		rbuf += wrote;
+		size -= wrote;
 		minib_release_todo(todo);
 
-		// Stop work if todo has a transaction.
-		if (t)
+		if (break_now)
 			break;
 	}
 
 	*out_size = s;
 	return 0;
 
-undo_fault:
-	result = -EFAULT;
 undo:
-	if (t) {
-		t->data.sender_euid = 0;
-		t->data.sender_pid = 0;
-	}
-	minib_todos_enqueue_first_nocheck(todos, todo);
-	*out_size = 0;
+	// No space in user buffer is ok.
+	if (result == -ENOSPC)
+		result = 0;
+	minib_todos_enqueue_first(todos, todo);
+	*out_size = s;
 	return result;
 }
 
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
-	u32 cmd, cmd_size, wsize, rsize;
+	u32 cmd, cmd_size, wsize, rsize, work_size;
 	void __user *wbuf, __user *rbuf;
 	int result = 0;
 
@@ -1884,22 +1930,18 @@ static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 			goto out_copy_wr;
 
 		result = minib_do_work(thread, &thread->todos, rbuf,
-				       rsize - wr.read_consumed, &cmd_size);
-		if (result)
-			goto out_copy_wr;
-		if (cmd_size) {
-			wr.read_consumed += cmd_size;
+				       rsize - wr.read_consumed, &work_size);
+		if (result || work_size) {
+			wr.read_consumed += work_size;
 			goto out_copy_wr;
 		}
 
 		if (thread->looper) {
 			result = minib_do_work(thread, &thread->proc->todos,
 					       rbuf, rsize - wr.read_consumed,
-					       &cmd_size);
-			if (result)
-				goto out_copy_wr;
-			if (cmd_size) {
-				wr.read_consumed += cmd_size;
+					       &work_size);
+			if (result || work_size) {
+				wr.read_consumed += work_size;
 				goto out_copy_wr;
 			}
 		}

@@ -3,6 +3,9 @@
 #include "todos.h"
 #include "types.h"
 
+static void minib_release_todo_of_queue(struct minib_todo *todo,
+					struct minib_todos_queue *todos);
+
 void minib_todos_clear(struct minib_todos_queue *todos)
 {
 	LIST_HEAD(head);
@@ -15,8 +18,8 @@ void minib_todos_clear(struct minib_todos_queue *todos)
 	}
 
 	list_for_each_entry_safe(e, tmp, &head, node) {
-		list_del(&e->node);
-		minib_release_todo(e);
+		list_del_init(&e->node);
+		minib_release_todo_of_queue(e, todos);
 	}
 }
 
@@ -30,8 +33,8 @@ int minib_todos_enqueue(struct minib_todos_queue *todos,
 	return 0;
 }
 
-void minib_todos_enqueue_first_nocheck(struct minib_todos_queue *todos,
-				       struct minib_todo *todo)
+void minib_todos_enqueue_first(struct minib_todos_queue *todos,
+			       struct minib_todo *todo)
 {
 	guard(spinlock)(&todos->lock);
 	list_add(&todo->node, &todos->head);
@@ -90,6 +93,20 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd,
 	todo->obj = minib_get_object(obj);
 	todo->free_on_release = free_on_release;
 	INIT_LIST_HEAD(&todo->node);
+}
+
+static void minib_release_todo_of_queue(struct minib_todo *todo,
+					struct minib_todos_queue *todos)
+{
+	if (todo->obj) {
+		scoped_guard(spinlock, &todo->obj->acquire_lock)
+		{
+			if (todos == todo->obj->todos)
+				todo->obj->todos = NULL;
+		}
+	}
+
+	minib_release_todo(todo);
 }
 
 void minib_release_todo(struct minib_todo *todo)

@@ -110,8 +110,8 @@ struct minib_transaction {
 struct minib_todo {
 	struct list_head node;
 	u32 cmd;
-	struct minib_transaction *transaction;
-	struct minib_object *obj;
+	struct minib_transaction *transaction; // strong reference
+	struct minib_object *obj; // strong reference
 	bool free_on_release;
 };
 
@@ -121,7 +121,7 @@ struct minib_object {
 	struct minib_u64_node node;
 	struct kref refcount;
 
-	struct mutex acquire_mutex;
+	spinlock_t acquire_lock;
 	struct minib_todo todo;
 	struct minib_todos_queue *todos; // queue containing todo
 	u32 local_acquire_nr;
@@ -138,7 +138,7 @@ struct minib_handle {
 	struct minib_proc *proc; // strong reference
 	struct kref refcount;
 
-	struct mutex acquire_mutex;
+	spinlock_t acquire_lock;
 	u32 procs_acquire_nr;
 };
 
