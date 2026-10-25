@@ -24,7 +24,6 @@
 #include <uapi/minibinder_flags.h>
 
 #include "types.h"
-#include "rb_pid.h"
 #include "debug.h"
 
 MODULE_LICENSE("GPL");
@@ -268,6 +267,25 @@ static void minib_clear_mmap(struct minib_proc *proc)
 		minib_put_transaction(entry);
 	}
 	xa_destroy(&old);
+}
+
+static void minib_release_acquired_objects(struct minib_proc *proc)
+{
+	struct minib_u64_node *node, *tmp;
+	struct minib_object *obj;
+
+	scoped_guard(mutex, &proc->objects_mutex)
+	{
+		rbtree_postorder_for_each_entry_safe(node, tmp, &proc->objects,
+						     rb) {
+			obj = container_of(node, struct minib_object, node);
+			scoped_guard(spinlock, &obj->acquire_lock)
+			{
+				if (obj->acquired)
+					minib_put_object_mutex(obj_deadlock);
+			}
+		}
+	}
 }
 
 static void minib_release_proc(struct kref *ref)
@@ -1206,12 +1224,21 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 			{
 				obj = minib_find_object(&target->objects,
 							obj_ref->ptr);
+				minib_get_object(obj);
 			}
-			if (obj)
+			if (obj) {
 				minib_object_local_acquire_dec(obj, NULL);
+				minib_put_object_mutex(obj);
+			}
 		}
 
 		if (obj_ref->type == MINIB_HANDLE) {
+			if (obj_ref->ptr == 0) {
+				obj = minib_ctx_manager_get();
+				minib_object_local_acquire_dec(obj, NULL);
+				minib_put_object_mutex(obj);
+				continue;
+			}
 			scoped_guard(mutex, &target->handles_mutex)
 			{
 				handle = minib_find_handle(
@@ -1220,6 +1247,7 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 			if (handle) {
 				minib_object_local_acquire_dec(handle->ref,
 							       NULL);
+				// Put handle held by the transaction.
 				minib_put_handle_mutex(handle);
 			}
 		}
@@ -1614,7 +1642,7 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		{
 			obj = minib_find_object(&thread->proc->objects,
 						obj_ref.ptr);
-			if (!obj)
+			if (!obj || !minib_proc_is_alive(obj->proc))
 				return -EINVAL;
 			minib_get_object(obj);
 		}
@@ -1629,7 +1657,7 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		{
 			handle = minib_find_handle(&thread->proc->handles_by_nr,
 						   obj_ref.ptr);
-			if (!handle)
+			if (!handle || !minib_proc_is_alive(handle->ref->proc))
 				return -EINVAL;
 			minib_get_handle(handle);
 		}
@@ -2056,6 +2084,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	minib_clear_threads(proc);
 	minib_clear_mmap(proc);
 	minib_todos_clear(&proc->todos);
+	minib_release_acquired_objects(proc);
 	minib_put_proc(proc);
 	return 0;
 }
