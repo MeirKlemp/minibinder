@@ -128,6 +128,8 @@ struct minib_object {
 	u32 procs_acquire_nr;
 	bool acquired; // proc knows it's acquired
 	bool acquire_pending; // waiting for proc to acknowledge with MBC_ACQUIRE_DONE.
+
+	struct list_head release_node;
 };
 
 struct minib_handle {
@@ -140,6 +142,8 @@ struct minib_handle {
 
 	spinlock_t acquire_lock;
 	u32 procs_acquire_nr;
+
+	struct list_head release_node;
 };
 
 struct minib_ctx_manager {
