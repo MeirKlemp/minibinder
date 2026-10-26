@@ -790,9 +790,6 @@ static void __minib_object_update_ref(struct minib_object *obj, bool local,
 				return;
 		}
 
-		if (obj->acquire_pending)
-			return;
-
 		if (obj->todos && obj->todos != todos) {
 			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
 				return;
@@ -1843,6 +1840,9 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	{
 		todos = obj->todos;
 		obj->todos = NULL;
+		if (obj->acquire_pending)
+			return 0;
+
 		acquire = obj->local_ref_nr || obj->self_ref_nr ||
 			  obj->shared_ref_nr;
 		if (acquire && !obj->acquired) {
