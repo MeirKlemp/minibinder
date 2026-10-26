@@ -18,7 +18,6 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/uaccess.h>
-#include <linux/lockdep.h>
 
 #include <uapi/minibinder.h>
 #include <uapi/minibinder_flags.h>
@@ -784,6 +783,9 @@ static void __minib_object_acquire(struct minib_object *obj, bool local,
 			if (obj->local_acquire_nr || obj->procs_acquire_nr)
 				return;
 		}
+
+		if (obj->acquire_pending)
+			return;
 
 		if (obj->todos && obj->todos != todos) {
 			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
@@ -1713,6 +1715,7 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 {
 	struct minib_object_ref obj_ref;
 	struct minib_object *obj = NULL;
+	bool release = false;
 	int result = 0;
 
 	if (copy_from_user(&obj_ref, buf, sizeof(obj_ref)))
@@ -1724,14 +1727,25 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 	scoped_guard(mutex, &thread->proc->objects_mutex)
 	{
 		obj = minib_find_object(&thread->proc->objects, obj_ref.ptr);
-		if (!obj)
-			return -EINVAL;
 		minib_get_object(obj);
 	}
 
+	if (!obj)
+		return -EINVAL;
+
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
+		if (!obj->acquire_pending)
+			return -EINVAL;
 		obj->acquire_pending = false;
+
+		release = !obj->local_acquire_nr && !obj->procs_acquire_nr;
+		if (release && !obj->todos) {
+			minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL,
+					obj, false);
+			obj->todos = &thread->todos;
+			minib_todos_enqueue(obj->todos, &obj->todo);
+		}
 	}
 
 	minib_put_object_mutex(obj);
