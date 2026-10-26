@@ -124,8 +124,9 @@ struct minib_object {
 	spinlock_t acquire_lock;
 	struct minib_todo todo;
 	struct minib_todos_queue *todos; // queue containing todo
-	u32 local_acquire_nr;
-	u32 procs_acquire_nr;
+	u32 local_ref_nr;
+	u32 shared_ref_nr;
+	u32 self_ref_nr;
 	bool acquired; // proc knows it's acquired
 	bool acquire_pending; // waiting for proc to acknowledge with MBC_ACQUIRE_DONE.
 
@@ -141,7 +142,7 @@ struct minib_handle {
 	struct kref refcount;
 
 	spinlock_t acquire_lock;
-	u32 procs_acquire_nr;
+	u32 self_ref_nr;
 
 	struct list_head release_node;
 };

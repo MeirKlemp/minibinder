@@ -216,12 +216,14 @@ static void minib_print_objects(struct seq_file *s, struct minib_proc *p,
 		scoped_guard(spinlock, &o->acquire_lock)
 		{
 			seq_indent(s, indent + 1);
-			seq_printf(s, "0x%p:%s%s%s local=%u procs=%u ref=%u\n",
-				   o->ptr, o->todos ? " queued" : "",
-				   o->acquired ? " acquired" : "",
-				   o->acquire_pending ? " pending" : "",
-				   o->local_acquire_nr, o->procs_acquire_nr,
-				   kref_read(&o->refcount));
+			seq_printf(
+				s,
+				"0x%p:%s%s%s local=%u self=%u shared=%u ref=%u\n",
+				o->ptr, o->todos ? " queued" : "",
+				o->acquired ? " acquired" : "",
+				o->acquire_pending ? " pending" : "",
+				o->local_ref_nr, o->self_ref_nr,
+				o->shared_ref_nr, kref_read(&o->refcount));
 		}
 	}
 }
@@ -233,7 +235,7 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 	struct rb_node *node;
 	struct minib_u64_node *e;
 	struct minib_handle *h;
-	u32 procs_acquire_nr = 0;
+	u32 self_ref_nr = 0;
 
 	seq_indent(s, indent);
 	seq_puts(s, "handles:\n");
@@ -256,16 +258,16 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 
 		scoped_guard(spinlock, &h->acquire_lock)
 		{
-			procs_acquire_nr = h->procs_acquire_nr;
+			self_ref_nr = h->self_ref_nr;
 		}
 
 		seq_indent(s, indent + 1);
 		seq_printf(s, "%llu: ", h->nr);
 		if (!minib_object_is_alive(h->ref))
 			seq_puts(s, "dead ");
-		seq_printf(s, "pid=%u object=0x%p procs=%u ref=%u\n",
+		seq_printf(s, "pid=%u object=0x%p self=%u ref=%u\n",
 			   pid_nr(h->ref->proc->pid), h->ref->ptr,
-			   procs_acquire_nr, kref_read(&h->refcount));
+			   self_ref_nr, kref_read(&h->refcount));
 	}
 }
 
