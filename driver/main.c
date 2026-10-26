@@ -633,7 +633,7 @@ static int minib_create_object(struct minib_object **obj,
 	}
 
 	o->ptr = p;
-	o->proc = proc;
+	o->proc = minib_get_proc(proc);
 	minib_u64_node_init(&o->node, ptr);
 	kref_init(&o->refcount);
 
