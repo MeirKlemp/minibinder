@@ -18,6 +18,7 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/uaccess.h>
+#include <linux/limits.h>
 
 #include <uapi/minibinder.h>
 #include <uapi/minibinder_flags.h>
@@ -42,20 +43,18 @@ static inline void minib_transaction_put_handles(struct minib_proc *target,
 {
 	minib_transaction_put_handles_range(target, t, 0, t->data.nr_offsets);
 }
-static void minib_object_local_ref_inc(struct minib_object *obj,
-				       struct minib_todos_queue *todos);
-static void minib_object_self_ref_inc(struct minib_object *obj,
+static int minib_object_local_ref_inc(struct minib_object *obj,
 				      struct minib_todos_queue *todos);
-static void minib_object_shared_ref_inc(struct minib_object *obj,
-					struct minib_todos_queue *todos,
-					u32 nr);
-static void minib_object_local_ref_dec(struct minib_object *obj,
+static int minib_object_self_ref_inc(struct minib_object *obj,
+				     struct minib_todos_queue *todos);
+static int minib_object_shared_ref_inc(struct minib_object *obj,
 				       struct minib_todos_queue *todos);
-static void minib_object_self_ref_dec(struct minib_object *obj,
+static int minib_object_local_ref_dec(struct minib_object *obj,
 				      struct minib_todos_queue *todos);
-static void minib_object_shared_ref_dec(struct minib_object *obj,
-					struct minib_todos_queue *todos,
-					u32 nr);
+static int minib_object_self_ref_dec(struct minib_object *obj,
+				     struct minib_todos_queue *todos);
+static int minib_object_shared_ref_dec(struct minib_object *obj,
+				       struct minib_todos_queue *todos);
 
 struct minib_context minib_context = {
 	.ctx_manager = {
@@ -321,8 +320,7 @@ static void minib_release_acquired_handles(struct minib_proc *proc)
 		scoped_guard(spinlock, &handle->acquire_lock)
 		{
 			if (handle->self_ref_nr) {
-				minib_object_shared_ref_dec(
-					handle->ref, NULL, handle->self_ref_nr);
+				minib_object_shared_ref_dec(handle->ref, NULL);
 				release_handle = handle;
 			}
 		}
@@ -756,43 +754,53 @@ static bool minib_object_in_proc(struct minib_object *obj,
 }
 
 // If todos not set, use the obj's proc todos.
-static void __minib_object_update_ref(struct minib_object *obj, bool local,
-				      bool self,
-				      struct minib_todos_queue *todos, u32 nr,
-				      bool inc)
+static int __minib_object_update_ref(struct minib_object *obj, bool local,
+				     bool self, struct minib_todos_queue *todos,
+				     bool inc)
 {
 	struct minib_object *release_obj = NULL;
-	u32 sign = 1 * inc + -1 * !inc;
+	u32 *ref_nr;
 
-	if (!obj || !nr)
-		return;
+	if (!obj)
+		return -EINVAL;
 
 	if (!todos)
 		todos = &obj->proc->todos;
 
+	if (local)
+		ref_nr = &obj->local_ref_nr;
+	else if (self)
+		ref_nr = &obj->self_ref_nr;
+	else
+		ref_nr = &obj->shared_ref_nr;
+
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
-		if (local)
-			obj->local_ref_nr += nr * sign;
-		else if (self)
-			obj->self_ref_nr += nr * sign;
-		else
-			obj->shared_ref_nr += nr * sign;
+		if (inc && *ref_nr == U32_MAX) {
+			WARN_ON_ONCE(1);
+			return -EINVAL;
+		}
+		if (!inc && *ref_nr == 0) {
+			WARN_ON_ONCE(1);
+			return -EINVAL;
+		}
+
+		*ref_nr += inc ? 1 : -1;
 
 		if (inc) {
 			if (obj->local_ref_nr + obj->self_ref_nr +
 				    obj->shared_ref_nr >
 			    1)
-				return;
+				return 0;
 		} else {
 			if (obj->local_ref_nr || obj->self_ref_nr ||
 			    obj->shared_ref_nr)
-				return;
+				return 0;
 		}
 
 		if (obj->todos && obj->todos != todos) {
 			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
-				return;
+				return 0;
 			release_obj = obj; // put obj of todo
 		}
 
@@ -804,42 +812,43 @@ static void __minib_object_update_ref(struct minib_object *obj, bool local,
 			minib_wakeup_looper(obj->proc);
 	}
 	minib_put_object_mutex(release_obj);
+	return 0;
 }
-static inline void minib_object_local_ref_inc(struct minib_object *obj,
-					      struct minib_todos_queue *todos)
-{
-	__minib_object_update_ref(obj, true, false, todos, 1, true);
-}
-static inline void minib_object_self_ref_inc(struct minib_object *obj,
+static inline int minib_object_local_ref_inc(struct minib_object *obj,
 					     struct minib_todos_queue *todos)
 {
-	__minib_object_update_ref(obj, false, true, todos, 1, true);
+	return __minib_object_update_ref(obj, true, false, todos, true);
 }
-static inline void minib_object_shared_ref_inc(struct minib_object *obj,
-					       struct minib_todos_queue *todos,
-					       u32 nr)
+static inline int minib_object_self_ref_inc(struct minib_object *obj,
+					    struct minib_todos_queue *todos)
 {
-	__minib_object_update_ref(obj, false, false, todos, nr, true);
+	return __minib_object_update_ref(obj, false, true, todos, true);
 }
-static inline void minib_object_local_ref_dec(struct minib_object *obj,
+static inline int minib_object_shared_ref_inc(struct minib_object *obj,
 					      struct minib_todos_queue *todos)
 {
-	__minib_object_update_ref(obj, true, false, todos, 1, false);
+	return __minib_object_update_ref(obj, false, false, todos, true);
 }
-static inline void minib_object_self_ref_dec(struct minib_object *obj,
+static inline int minib_object_local_ref_dec(struct minib_object *obj,
 					     struct minib_todos_queue *todos)
 {
-	__minib_object_update_ref(obj, false, true, todos, 1, false);
+	return __minib_object_update_ref(obj, true, false, todos, false);
 }
-static inline void minib_object_shared_ref_dec(struct minib_object *obj,
-					       struct minib_todos_queue *todos,
-					       u32 nr)
+static inline int minib_object_self_ref_dec(struct minib_object *obj,
+					    struct minib_todos_queue *todos)
 {
-	__minib_object_update_ref(obj, false, false, todos, nr, false);
+	return __minib_object_update_ref(obj, false, true, todos, false);
+}
+static inline int minib_object_shared_ref_dec(struct minib_object *obj,
+					      struct minib_todos_queue *todos)
+{
+	return __minib_object_update_ref(obj, false, false, todos, false);
 }
 
 static int minib_handle_self_ref_inc(struct minib_handle *handle)
 {
+	int result = 0;
+
 	if (!handle)
 		return -EINVAL;
 
@@ -848,17 +857,22 @@ static int minib_handle_self_ref_inc(struct minib_handle *handle)
 		if (handle->self_ref_nr == U32_MAX)
 			return -ERANGE;
 		handle->self_ref_nr++;
-		minib_object_shared_ref_inc(handle->ref, NULL, 1);
-		if (handle->self_ref_nr == 1)
+		if (handle->self_ref_nr == 1) {
+			result = minib_object_shared_ref_inc(handle->ref, NULL);
+			if (result)
+				goto out;
 			minib_get_handle(handle);
+		}
 	}
 
-	return 0;
+out:
+	return result;
 }
 
 static int minib_handle_self_ref_dec(struct minib_handle *handle)
 {
 	struct minib_handle *release_handle = NULL;
+	int result = 0;
 
 	if (!handle)
 		return -EINVAL;
@@ -868,12 +882,16 @@ static int minib_handle_self_ref_dec(struct minib_handle *handle)
 		if (handle->self_ref_nr == 0)
 			return -ERANGE;
 		handle->self_ref_nr--;
-		minib_object_shared_ref_dec(handle->ref, NULL, 1);
-		if (handle->self_ref_nr == 0)
+		if (handle->self_ref_nr == 0) {
+			result = minib_object_shared_ref_dec(handle->ref, NULL);
+			if (result)
+				goto out;
 			release_handle = handle;
+		}
 	}
 
 	minib_put_handle_mutex(release_handle);
+out:
 	return 0;
 }
 
@@ -1017,9 +1035,9 @@ static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 					     thread->proc, ctx.object.ref);
 		if (result)
 			goto out_put_release;
+		minib_object_local_ref_inc(minib_context.ctx_manager.obj,
+					   &thread->todos);
 	}
-	minib_object_local_ref_inc(minib_context.ctx_manager.obj,
-				   &thread->todos);
 
 out_put_release:
 	minib_object_local_ref_dec(release_obj, NULL);
@@ -1251,6 +1269,8 @@ out_put:
 	minib_put_handle_mutex(handle);
 	return result;
 }
+
+// TODO rename this method to ...put_content_range.
 
 // Puts the handles on the transaction's payload in range [start, end).
 static void minib_transaction_put_handles_range(struct minib_proc *target,
@@ -1694,9 +1714,9 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 			minib_get_object(obj);
 		}
 		if (acquire)
-			minib_object_self_ref_inc(obj, NULL);
+			result = minib_object_self_ref_inc(obj, NULL);
 		else
-			minib_object_self_ref_dec(obj, NULL);
+			result = minib_object_self_ref_dec(obj, NULL);
 		minib_put_object_mutex(obj);
 		break;
 	case MINIB_HANDLE:
