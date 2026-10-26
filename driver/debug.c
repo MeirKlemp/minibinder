@@ -81,6 +81,23 @@ static void minib_print_transaction(struct seq_file *s,
 		kref_read(&t->refcount));
 }
 
+static void minib_print_transactions(struct seq_file *s, struct minib_proc *p,
+				     int indent)
+{
+	struct minib_transaction *t;
+	unsigned long off;
+
+	guard(mutex)(&p->mmap_mutex);
+
+	seq_indent(s, indent);
+	seq_printf(s, "allocated transactions (%u):\n",
+		   p->nr_alloc_transactions);
+	xa_for_each(&p->alloc_transactions, off, t) {
+		seq_indent(s, indent + 1);
+		minib_print_transaction(s, t);
+	}
+}
+
 static void minib_print_todos(struct seq_file *s,
 			      struct minib_todos_queue *todos, int indent)
 {
@@ -294,6 +311,7 @@ static void minib_print_procs(struct seq_file *s)
 			minib_print_threads(s, p, indent + 1);
 			minib_print_objects(s, p, indent + 1);
 			minib_print_handles(s, p, ctx_manager_obj, indent + 1);
+			minib_print_transactions(s, p, indent + 1);
 			minib_print_todos(s, &p->todos, indent + 1);
 		}
 	}
