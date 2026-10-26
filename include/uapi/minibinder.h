@@ -33,7 +33,7 @@ enum minib_object_ref_type {
 };
 
 struct minib_object_ref {
-	__aligned_u64 ptr;
+	__aligned_u64 ref;
 	__u32 type;
 	__u32 __pad;
 };

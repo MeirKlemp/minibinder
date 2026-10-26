@@ -37,7 +37,7 @@ static bool on_transact(struct minib_driver *d, struct minib_transaction *t,
     if (t->data.nr_offsets) {
         struct minib_object_ref target_ref;
         memcpy(&target_ref, t->data.buf + t->data.offsets[0], sizeof(target_ref));
-        struct minib_ref target = { .handle = target_ref.ptr };
+        struct minib_ref target = { .handle = target_ref.ref };
 
         int err = minib_transact(d, target, &t2, &reply2);
         if (err) {

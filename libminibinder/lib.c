@@ -82,7 +82,7 @@ int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out) {
 
 int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *obj) {
     struct minib_set_ctx_manager ctx = { .object = {
-                                             .ptr = (__aligned_u64)(uintptr_t)obj,
+                                             .ref = (__aligned_u64)(uintptr_t)obj,
                                          } };
 
     if (ioctl(d->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
@@ -219,7 +219,7 @@ static int minib_handle_release(struct minib_driver *d, void *buffer) {
 
 int minib_acquire(struct minib_driver *d, struct minib_ref ref) {
     struct minib_object_ref r = {
-        .ptr = ref.handle,
+        .ref = ref.handle,
         .type = MINIB_HANDLE,
         .__pad = 0,
     };
@@ -228,7 +228,7 @@ int minib_acquire(struct minib_driver *d, struct minib_ref ref) {
 
 int minib_release(struct minib_driver *d, struct minib_ref ref) {
     struct minib_object_ref r = {
-        .ptr = ref.handle,
+        .ref = ref.handle,
         .type = MINIB_HANDLE,
         .__pad = 0,
     };
@@ -510,7 +510,7 @@ int minib_write_object(struct minib_data *data, struct minib_object *obj,
                        uint32_t offset) {
     // TODO validate buf size.
     struct minib_object_ref r = {
-        .ptr = (__aligned_u64)(uintptr_t)obj,
+        .ref = (__aligned_u64)(uintptr_t)obj,
         .type = MINIB_PTR,
         .__pad = 0,
     };
@@ -523,7 +523,7 @@ int minib_write_ref(struct minib_data *data, struct minib_ref ref,
                     uint32_t offset) {
     // TODO validate buf size.
     struct minib_object_ref r = {
-        .ptr = ref.handle,
+        .ref = ref.handle,
         .type = MINIB_HANDLE,
         .__pad = 0,
     };

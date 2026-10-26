@@ -986,7 +986,7 @@ static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 		result = -EFAULT;
 		goto out;
 	}
-	if (!ctx.object.ptr) {
+	if (!ctx.object.ref) {
 		result = -EINVAL;
 		goto out;
 	}
@@ -1003,7 +1003,7 @@ static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 			minib_context.ctx_manager.obj = NULL;
 		}
 		result = minib_create_object(&minib_context.ctx_manager.obj,
-					     thread->proc, ctx.object.ptr);
+					     thread->proc, ctx.object.ref);
 		if (result)
 			goto out_put_release;
 	}
@@ -1181,7 +1181,7 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 
 	switch (obj_ref->type) {
 	case MINIB_PTR: {
-		result = minib_create_object(&obj, thread->proc, obj_ref->ptr);
+		result = minib_create_object(&obj, thread->proc, obj_ref->ref);
 		if (result)
 			goto out_put;
 		// If target is thread's proc, then we shouldn't
@@ -1190,21 +1190,21 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 			result = minib_create_handle(&new, target, obj);
 			if (result)
 				goto out_put;
-			obj_ref->ptr = new->nr;
+			obj_ref->ref = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
 		minib_object_local_acquire_inc(obj, &thread->todos);
 		break;
 	}
 	case MINIB_HANDLE: {
-		if (obj_ref->ptr == 0)
+		if (obj_ref->ref == 0)
 			obj = minib_ctx_manager_get();
 		else {
 			scoped_guard(mutex, &thread->proc->handles_mutex)
 			{
 				handle = minib_find_handle(
 					&thread->proc->handles_by_nr,
-					obj_ref->ptr);
+					obj_ref->ref);
 				minib_get_handle(handle);
 			}
 			if (!handle || !minib_object_is_alive(handle->ref)) {
@@ -1218,13 +1218,13 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 			goto out_put;
 		}
 		if (minib_object_in_proc(obj, target)) {
-			obj_ref->ptr = (u64)(uintptr_t)obj->ptr;
+			obj_ref->ref = (u64)(uintptr_t)obj->ptr;
 			obj_ref->type = MINIB_PTR;
-		} else if (obj_ref->ptr != 0) {
+		} else if (obj_ref->ref != 0) {
 			result = minib_create_handle(&new, target, handle->ref);
 			if (result)
 				goto out_put;
-			obj_ref->ptr = new->nr;
+			obj_ref->ref = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
 		minib_object_local_acquire_inc(obj, NULL);
@@ -1260,7 +1260,7 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 			scoped_guard(mutex, &target->objects_mutex)
 			{
 				obj = minib_find_object(&target->objects,
-							obj_ref->ptr);
+							obj_ref->ref);
 				minib_get_object(obj);
 			}
 			if (obj) {
@@ -1270,7 +1270,7 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 		}
 
 		if (obj_ref->type == MINIB_HANDLE) {
-			if (obj_ref->ptr == 0) {
+			if (obj_ref->ref == 0) {
 				obj = minib_ctx_manager_get();
 				minib_object_local_acquire_dec(obj, NULL);
 				minib_put_object_mutex(obj);
@@ -1279,7 +1279,7 @@ static void minib_transaction_put_handles_range(struct minib_proc *target,
 			scoped_guard(mutex, &target->handles_mutex)
 			{
 				handle = minib_find_handle(
-					&target->handles_by_nr, obj_ref->ptr);
+					&target->handles_by_nr, obj_ref->ref);
 			}
 			if (handle) {
 				minib_object_local_acquire_dec(handle->ref,
@@ -1678,7 +1678,7 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		scoped_guard(mutex, &thread->proc->objects_mutex)
 		{
 			obj = minib_find_object(&thread->proc->objects,
-						obj_ref.ptr);
+						obj_ref.ref);
 			if (!obj || !minib_object_is_alive(obj))
 				return -EINVAL;
 			minib_get_object(obj);
@@ -1693,7 +1693,7 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		scoped_guard(mutex, &thread->proc->handles_mutex)
 		{
 			handle = minib_find_handle(&thread->proc->handles_by_nr,
-						   obj_ref.ptr);
+						   obj_ref.ref);
 			if (!handle || !minib_object_is_alive(handle->ref))
 				return -EINVAL;
 			minib_get_handle(handle);
@@ -1726,7 +1726,7 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 
 	scoped_guard(mutex, &thread->proc->objects_mutex)
 	{
-		obj = minib_find_object(&thread->proc->objects, obj_ref.ptr);
+		obj = minib_find_object(&thread->proc->objects, obj_ref.ref);
 		minib_get_object(obj);
 	}
 
@@ -1814,7 +1814,7 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 				u32 size, u32 *out_size)
 {
 	struct minib_object_ref obj_ref = {
-		.ptr = (u64)(uintptr_t)obj->ptr,
+		.ref = (u64)(uintptr_t)obj->ptr,
 		.type = MINIB_PTR,
 		.__pad = 0,
 	};
