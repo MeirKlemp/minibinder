@@ -32,6 +32,8 @@
 
 // TODO create freelists for frequently created types here.
 
+#define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
+
 #define MINIB_MAX_THREAD_TRANSACTIONS 64
 
 #define MINIB_MMAP_MAX_SIZE (1UL << 20)

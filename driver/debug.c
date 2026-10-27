@@ -42,6 +42,8 @@ static const char *minib_cmdstr(u32 cmd)
 		return "MBR_TRANSACTION_COMPLETE";
 	case MBR_REPLY:
 		return "MBR_REPLY";
+	case MBR_ACQUIRE_RELEASE:
+		return "MBR_ACQUIRE_RELEASE";
 	case MBR_ACQUIRE:
 		return "MBR_ACQUIRE";
 	case MBR_RELEASE:
@@ -124,6 +126,7 @@ static void minib_print_todos(struct seq_file *s,
 			seq_puts(s, "\n");
 			break;
 		}
+		case MBR_ACQUIRE_RELEASE:
 		case MBR_ACQUIRE:
 		case MBR_RELEASE: {
 			o = e->obj;

@@ -36,13 +36,13 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
-static void minib_transaction_put_handles_range(struct minib_proc *target,
-						struct minib_transaction *t,
-						u32 start, u32 end);
-static inline void minib_transaction_put_handles(struct minib_proc *target,
-						 struct minib_transaction *t)
+static void minib_transaction_put_refs_range(struct minib_proc *target,
+					     struct minib_transaction *t,
+					     u32 start, u32 end);
+static inline void minib_transaction_put_refs(struct minib_proc *target,
+					      struct minib_transaction *t)
 {
-	minib_transaction_put_handles_range(target, t, 0, t->data.nr_offsets);
+	minib_transaction_put_refs_range(target, t, 0, t->data.nr_offsets);
 }
 static int minib_object_local_ref_inc(struct minib_object *obj,
 				      struct minib_todos_queue *todos);
@@ -237,7 +237,7 @@ static void minib_clear_mmap(struct minib_proc *proc)
 	}
 
 	xa_for_each(&old, off, entry) {
-		minib_transaction_put_handles(proc, entry);
+		minib_transaction_put_refs(proc, entry);
 	}
 
 	scoped_guard(mutex, &proc->mmap_mutex)
@@ -1283,12 +1283,11 @@ out_put:
 	return result;
 }
 
-// TODO rename this method to ...put_content_range.
-
-// Puts the handles on the transaction's payload in range [start, end).
-static void minib_transaction_put_handles_range(struct minib_proc *target,
-						struct minib_transaction *t,
-						u32 start, u32 end)
+// Puts the handles and the objects' local refs on the transaction's payload
+// in range [start, end).
+static void minib_transaction_put_refs_range(struct minib_proc *target,
+					     struct minib_transaction *t,
+					     u32 start, u32 end)
 {
 	struct minib_handle *handle;
 	struct minib_object *obj;
@@ -1360,7 +1359,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	return 0;
 
 out_undo:
-	minib_transaction_put_handles_range(target, t, 0, i);
+	minib_transaction_put_refs_range(target, t, 0, i);
 	return result;
 }
 
@@ -1381,7 +1380,7 @@ static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 		p->nr_alloc_transactions--;
 	}
 
-	minib_transaction_put_handles(p, entry);
+	minib_transaction_put_refs(p, entry);
 
 	scoped_guard(mutex, &p->mmap_mutex)
 	{
