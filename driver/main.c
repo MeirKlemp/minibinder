@@ -31,6 +31,7 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
+// TODO move this to types.h and use it in debug.c
 #define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
 
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
@@ -49,8 +50,8 @@ static int minib_object_self_ref_inc(struct minib_object *obj,
 				     struct minib_todos_queue *todos);
 static int minib_object_shared_ref_inc(struct minib_object *obj,
 				       struct minib_todos_queue *todos);
-static int minib_object_local_ref_dec(struct minib_object *obj,
-				      struct minib_todos_queue *todos);
+static void minib_object_local_ref_dec(struct minib_object *obj,
+				       struct minib_todos_queue *todos);
 static int minib_object_self_ref_dec(struct minib_object *obj,
 				     struct minib_todos_queue *todos);
 static int minib_object_shared_ref_dec(struct minib_object *obj,
@@ -777,12 +778,14 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
 		if (inc && *ref_nr == U32_MAX) {
-			WARN_ON_ONCE(1);
-			return -EINVAL;
+			if (!self)
+				WARN_ON_ONCE(1);
+			return -ERANGE;
 		}
 		if (!inc && *ref_nr == 0) {
-			WARN_ON_ONCE(1);
-			return -EINVAL;
+			if (!self)
+				WARN_ON_ONCE(1);
+			return -ERANGE;
 		}
 
 		*ref_nr += inc ? 1 : -1;
@@ -829,10 +832,10 @@ static inline int minib_object_shared_ref_inc(struct minib_object *obj,
 {
 	return __minib_object_update_ref(obj, false, false, todos, true);
 }
-static inline int minib_object_local_ref_dec(struct minib_object *obj,
-					     struct minib_todos_queue *todos)
+static inline void minib_object_local_ref_dec(struct minib_object *obj,
+					      struct minib_todos_queue *todos)
 {
-	return __minib_object_update_ref(obj, true, false, todos, false);
+	__minib_object_update_ref(obj, true, false, todos, false);
 }
 static inline int minib_object_self_ref_dec(struct minib_object *obj,
 					    struct minib_todos_queue *todos)
@@ -1004,7 +1007,7 @@ static int minib_ping(void __user *ubuf)
 static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_set_ctx_manager ctx;
-	struct minib_object *release_obj = NULL;
+	struct minib_object *ctx_obj, *release_obj = NULL;
 	int result = 0;
 
 	if (!capable(CAP_SYS_ADMIN)) {
@@ -1021,8 +1024,7 @@ static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 	}
 	scoped_guard(mutex, &minib_context.ctx_manager.mutex)
 	{
-		struct minib_object *ctx_obj = minib_context.ctx_manager.obj;
-
+		ctx_obj = minib_context.ctx_manager.obj;
 		if (ctx_obj) {
 			if (minib_object_is_alive(ctx_obj)) {
 				result = -EBUSY;
@@ -1031,14 +1033,18 @@ static int minib_set_ctx_manager(struct minib_thread *thread, void __user *ubuf)
 			release_obj = minib_context.ctx_manager.obj;
 			minib_context.ctx_manager.obj = NULL;
 		}
-		result = minib_create_object(&minib_context.ctx_manager.obj,
-					     thread->proc, ctx.object.ref);
+		result = minib_create_object(&ctx_obj, thread->proc,
+					     ctx.object.ref);
 		if (result)
 			goto out_put_release;
-		minib_object_local_ref_inc(minib_context.ctx_manager.obj,
-					   &thread->todos);
+		result = minib_object_local_ref_inc(ctx_obj, &thread->todos);
+		if (result)
+			goto out_undo;
+		minib_context.ctx_manager.obj = ctx_obj;
 	}
-
+	goto out_put_release;
+out_undo:
+	minib_put_object_mutex(ctx_obj);
 out_put_release:
 	minib_object_local_ref_dec(release_obj, NULL);
 	minib_put_object_mutex(release_obj);
@@ -1222,7 +1228,9 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 			obj_ref->ref = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
-		minib_object_local_ref_inc(obj, &thread->todos);
+		result = minib_object_local_ref_inc(obj, &thread->todos);
+		if (result)
+			goto out_undo;
 		break;
 	}
 	case MINIB_HANDLE: {
@@ -1256,7 +1264,9 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 			obj_ref->ref = new->nr;
 			obj_ref->type = MINIB_HANDLE;
 		}
-		minib_object_local_ref_inc(obj, NULL);
+		result = minib_object_local_ref_inc(obj, NULL);
+		if (result)
+			goto out_undo;
 		break;
 	}
 	default:
@@ -1264,6 +1274,9 @@ static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
 		goto out_put;
 	}
 
+	goto out_put;
+out_undo:
+	minib_put_handle_mutex(new);
 out_put:
 	minib_put_object_mutex(obj);
 	minib_put_handle_mutex(handle);
