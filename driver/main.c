@@ -31,9 +31,6 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
-// TODO move this to types.h and use it in debug.c
-#define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
-
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
 static void minib_transaction_put_refs_range(struct minib_proc *target,
@@ -282,7 +279,8 @@ static void minib_release_acquired_objects(struct minib_proc *proc)
 		     node = rb_next(node)) {
 			entry = rb_entry(node, struct minib_u64_node, rb);
 			obj = container_of(entry, struct minib_object, node);
-			list_add(&release, &obj->release_node);
+			minib_get_object(obj);
+			list_add(&obj->release_node, &release);
 		}
 	}
 
@@ -294,6 +292,7 @@ static void minib_release_acquired_objects(struct minib_proc *proc)
 				release_obj = obj;
 			}
 		}
+		minib_put_object_mutex(obj);
 		minib_put_object_mutex(release_obj);
 		release_obj = NULL;
 	}
@@ -303,7 +302,7 @@ static void minib_release_acquired_handles(struct minib_proc *proc)
 {
 	struct rb_node *node;
 	struct minib_u64_node *entry;
-	struct minib_handle *handle, *tmp, *release_handle;
+	struct minib_handle *handle, *tmp, *release_handle = NULL;
 	LIST_HEAD(release);
 
 	scoped_guard(mutex, &proc->handles_mutex)
@@ -313,7 +312,8 @@ static void minib_release_acquired_handles(struct minib_proc *proc)
 			entry = rb_entry(node, struct minib_u64_node, rb);
 			handle = container_of(entry, struct minib_handle,
 					      node_by_nr);
-			list_add(&release, &handle->release_node);
+			minib_get_handle(handle);
+			list_add(&handle->release_node, &release);
 		}
 	}
 
@@ -321,10 +321,12 @@ static void minib_release_acquired_handles(struct minib_proc *proc)
 		scoped_guard(spinlock, &handle->acquire_lock)
 		{
 			if (handle->self_ref_nr) {
+				handle->self_ref_nr = 0;
 				minib_object_shared_ref_dec(handle->ref, NULL);
 				release_handle = handle;
 			}
 		}
+		minib_put_handle_mutex(handle);
 		minib_put_handle_mutex(release_handle);
 		release_handle = NULL;
 	}
@@ -759,8 +761,8 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 				     bool self, struct minib_todos_queue *todos,
 				     bool inc)
 {
-	struct minib_object *release_obj = NULL;
 	u32 *ref_nr;
+	bool has_work = false;
 
 	if (!obj)
 		return -EINVAL;
@@ -788,24 +790,27 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 			return -ERANGE;
 		}
 
-		*ref_nr += inc ? 1 : -1;
-
 		if (inc) {
-			if (obj->local_ref_nr + obj->self_ref_nr +
-				    obj->shared_ref_nr >
-			    1)
+			has_work = !obj->local_ref_nr && !obj->self_ref_nr &&
+				   !obj->shared_ref_nr;
+			(*ref_nr)++;
+			if (!has_work)
 				return 0;
 		} else {
-			if (obj->local_ref_nr || obj->self_ref_nr ||
-			    obj->shared_ref_nr)
+			(*ref_nr)--;
+			has_work = !obj->local_ref_nr && !obj->self_ref_nr &&
+				   !obj->shared_ref_nr;
+			if (!has_work)
 				return 0;
 		}
 
-		if (obj->todos && obj->todos != todos) {
+		if (obj->todos) {
+			if (obj->todos == todos)
+				return 0;
 			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
 				return 0;
-			release_obj = obj; // put obj of todo
-		}
+		} else
+			minib_get_object(obj);
 
 		obj->todos = todos;
 		minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL, obj,
@@ -814,7 +819,6 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 		if (obj->todos == &obj->proc->todos)
 			minib_wakeup_looper(obj->proc);
 	}
-	minib_put_object_mutex(release_obj);
 	return 0;
 }
 static inline int minib_object_local_ref_inc(struct minib_object *obj,
@@ -862,8 +866,10 @@ static int minib_handle_self_ref_inc(struct minib_handle *handle)
 		handle->self_ref_nr++;
 		if (handle->self_ref_nr == 1) {
 			result = minib_object_shared_ref_inc(handle->ref, NULL);
-			if (result)
+			if (result) {
+				handle->self_ref_nr--;
 				goto out;
+			}
 			minib_get_handle(handle);
 		}
 	}
@@ -887,15 +893,17 @@ static int minib_handle_self_ref_dec(struct minib_handle *handle)
 		handle->self_ref_nr--;
 		if (handle->self_ref_nr == 0) {
 			result = minib_object_shared_ref_dec(handle->ref, NULL);
-			if (result)
+			if (result) {
+				handle->self_ref_nr++;
 				goto out;
+			}
 			release_handle = handle;
 		}
 	}
 
 	minib_put_handle_mutex(release_handle);
 out:
-	return 0;
+	return result;
 }
 
 static int minib_insert_handle(struct rb_root *tree_by_nr,
@@ -1732,6 +1740,9 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		minib_put_object_mutex(obj);
 		break;
 	case MINIB_HANDLE:
+		if (obj_ref.ref == 0)
+			// Context manager always has a 1 local ref.
+			return -EINVAL;
 		scoped_guard(mutex, &thread->proc->handles_mutex)
 		{
 			handle = minib_find_handle(&thread->proc->handles_by_nr,
@@ -1784,6 +1795,7 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 		release = !obj->local_ref_nr && !obj->self_ref_nr &&
 			  !obj->shared_ref_nr;
 		if (release && !obj->todos) {
+			minib_get_object(obj);
 			minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL,
 					obj, false);
 			obj->todos = &thread->todos;
@@ -1863,7 +1875,13 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	};
 	struct minib_todos_queue *todos;
 	bool acquire = false;
+	bool release_obj = true;
 	int result = 0;
+
+	if (cmd != MBR_ACQUIRE_RELEASE) {
+		result = -EINVAL;
+		goto out;
+	}
 
 	cmd = 0;
 	*out_size = 0;
@@ -1873,7 +1891,7 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 		todos = obj->todos;
 		obj->todos = NULL;
 		if (obj->acquire_pending)
-			return 0;
+			goto out;
 
 		acquire = obj->local_ref_nr || obj->self_ref_nr ||
 			  obj->shared_ref_nr;
@@ -1889,7 +1907,7 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	}
 
 	if (!cmd)
-		return 0;
+		goto out;
 
 	result = minib_write_cmd(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
 				 out_size);
@@ -1901,16 +1919,22 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	else if (cmd == MBR_RELEASE)
 		minib_put_object_mutex(obj);
 
-	return 0;
+out:
+	minib_put_object_mutex(obj);
+	return result;
 undo:
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
 		obj->acquired = !acquire;
+		obj->acquire_pending = false;
 		if (!obj->todos) {
 			obj->todos = todos;
 			minib_todos_enqueue_first(todos, &obj->todo);
+			release_obj = false;
 		}
 	}
+	if (release_obj)
+		minib_put_object_mutex(obj);
 	return result;
 }
 

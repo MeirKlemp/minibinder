@@ -90,7 +90,7 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd,
 {
 	todo->cmd = cmd;
 	todo->transaction = minib_get_transaction(t);
-	todo->obj = minib_get_object(obj);
+	todo->obj = obj;
 	todo->free_on_release = free_on_release;
 	INIT_LIST_HEAD(&todo->node);
 }
@@ -98,31 +98,33 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd,
 static void minib_release_todo_of_queue(struct minib_todo *todo,
 					struct minib_todos_queue *todos)
 {
+	struct minib_object *release_obj = NULL;
+
 	if (todo->obj) {
 		scoped_guard(spinlock, &todo->obj->acquire_lock)
 		{
-			if (todos == todo->obj->todos)
+			if (todos == todo->obj->todos) {
 				todo->obj->todos = NULL;
+				release_obj = todo->obj;
+			}
 		}
 	}
 
 	minib_release_todo(todo);
+	minib_put_object_mutex(release_obj);
 }
 
 void minib_release_todo(struct minib_todo *todo)
 {
 	struct minib_transaction *t;
-	struct minib_object *o;
 
 	if (!todo)
 		return;
 
 	t = todo->transaction;
-	o = todo->obj;
 
 	if (todo->free_on_release)
 		kfree(todo);
 
 	minib_put_transaction(t);
-	minib_put_object_mutex(o);
 }
