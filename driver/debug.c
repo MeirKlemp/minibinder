@@ -110,7 +110,8 @@ static void minib_print_todos(struct seq_file *s,
 	guard(spinlock)(&todos->lock);
 
 	seq_indent(s, indent);
-	seq_printf(s, "todos (%u):\n", todos->items);
+	seq_printf(s, "todos%s (%u):\n", todos->is_dead ? ":dead" : "",
+		   todos->items);
 	list_for_each_entry(e, &todos->head, node) {
 		seq_indent(s, indent + 1);
 		seq_puts(s, minib_cmdstr(e->cmd));
@@ -259,7 +260,7 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		h = container_of(e, struct minib_handle, node_by_nr);
 
-		scoped_guard(spinlock, &h->acquire_lock)
+		scoped_guard(mutex, &h->acquire_mutex)
 		{
 			self_ref_nr = h->self_ref_nr;
 		}
@@ -269,8 +270,8 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		if (!minib_object_is_alive(h->ref))
 			seq_puts(s, "dead ");
 		seq_printf(s, "pid=%u object=0x%p self=%u ref=%u\n",
-			   pid_nr(h->ref->proc->pid), h->ref->ptr,
-			   self_ref_nr, kref_read(&h->refcount));
+			   pid_nr(h->ref->proc->pid), h->ref->ptr, self_ref_nr,
+			   kref_read(&h->refcount));
 	}
 }
 

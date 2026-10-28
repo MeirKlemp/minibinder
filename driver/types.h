@@ -143,7 +143,7 @@ struct minib_handle {
 	struct minib_proc *proc; // strong reference
 	struct kref refcount;
 
-	spinlock_t acquire_lock;
+	struct mutex acquire_mutex;
 	u32 self_ref_nr;
 
 	struct list_head release_node;

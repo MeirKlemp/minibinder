@@ -318,7 +318,7 @@ static void minib_release_acquired_handles(struct minib_proc *proc)
 	}
 
 	list_for_each_entry_safe(handle, tmp, &release, release_node) {
-		scoped_guard(spinlock, &handle->acquire_lock)
+		scoped_guard(mutex, &handle->acquire_mutex)
 		{
 			if (handle->self_ref_nr) {
 				handle->self_ref_nr = 0;
@@ -761,8 +761,9 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 				     bool self, struct minib_todos_queue *todos,
 				     bool inc)
 {
+	struct minib_object *release_obj = NULL;
 	u32 *ref_nr;
-	bool has_work = false;
+	bool has_work = false, is_nr_one = false;
 
 	if (!obj)
 		return -EINVAL;
@@ -791,18 +792,18 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 		}
 
 		if (inc) {
-			has_work = !obj->local_ref_nr && !obj->self_ref_nr &&
-				   !obj->shared_ref_nr;
+			is_nr_one = !obj->local_ref_nr && !obj->self_ref_nr &&
+				    !obj->shared_ref_nr;
 			(*ref_nr)++;
-			if (!has_work)
-				return 0;
+			has_work = is_nr_one || !obj->acquired;
 		} else {
 			(*ref_nr)--;
 			has_work = !obj->local_ref_nr && !obj->self_ref_nr &&
 				   !obj->shared_ref_nr;
-			if (!has_work)
-				return 0;
 		}
+
+		if (!has_work)
+			return 0;
 
 		if (obj->todos) {
 			if (obj->todos == todos)
@@ -815,10 +816,16 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 		obj->todos = todos;
 		minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL, obj,
 				false);
-		minib_todos_enqueue(obj->todos, &obj->todo);
+		if (minib_todos_enqueue(obj->todos, &obj->todo)) {
+			obj->todos = NULL;
+			release_obj = obj;
+			goto out_put_obj;
+		}
 		if (obj->todos == &obj->proc->todos)
 			minib_wakeup_looper(obj->proc);
 	}
+out_put_obj:
+	minib_put_object_mutex(release_obj);
 	return 0;
 }
 static inline int minib_object_local_ref_inc(struct minib_object *obj,
@@ -859,7 +866,7 @@ static int minib_handle_self_ref_inc(struct minib_handle *handle)
 	if (!handle)
 		return -EINVAL;
 
-	scoped_guard(spinlock, &handle->acquire_lock)
+	scoped_guard(mutex, &handle->acquire_mutex)
 	{
 		if (handle->self_ref_nr == U32_MAX)
 			return -ERANGE;
@@ -886,7 +893,7 @@ static int minib_handle_self_ref_dec(struct minib_handle *handle)
 	if (!handle)
 		return -EINVAL;
 
-	scoped_guard(spinlock, &handle->acquire_lock)
+	scoped_guard(mutex, &handle->acquire_mutex)
 	{
 		if (handle->self_ref_nr == 0)
 			return -ERANGE;
@@ -974,7 +981,7 @@ static int minib_create_handle(struct minib_handle **handle,
 	minib_u64_node_init(&h->node_by_nr, h->nr);
 	minib_u64_node_init(&h->node_by_obj, (u64)(intptr_t)obj);
 	kref_init(&h->refcount);
-	spin_lock_init(&h->acquire_lock);
+	mutex_init(&h->acquire_mutex);
 	h->self_ref_nr = 0;
 	INIT_LIST_HEAD(&h->release_node);
 
@@ -1767,7 +1774,7 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 {
 	struct minib_object_ref obj_ref;
-	struct minib_object *obj = NULL;
+	struct minib_object *obj = NULL, *release_obj = NULL;
 	bool release = false;
 	int result = 0;
 
@@ -1799,11 +1806,15 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 			minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL,
 					obj, false);
 			obj->todos = &thread->todos;
-			minib_todos_enqueue(obj->todos, &obj->todo);
+			if (minib_todos_enqueue(obj->todos, &obj->todo)) {
+				obj->todos = NULL;
+				release_obj = obj;
+			}
 		}
 	}
 
 	minib_put_object_mutex(obj);
+	minib_put_object_mutex(release_obj);
 	return result;
 }
 
@@ -1878,21 +1889,22 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	bool release_obj = true;
 	int result = 0;
 
-	if (cmd != MBR_ACQUIRE_RELEASE) {
-		result = -EINVAL;
-		goto out;
-	}
-
-	cmd = 0;
 	*out_size = 0;
 
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
 		todos = obj->todos;
 		obj->todos = NULL;
+
+		if (cmd != MBR_ACQUIRE_RELEASE) {
+			WARN_ON_ONCE(1);
+			goto out;
+		}
+
 		if (obj->acquire_pending)
 			goto out;
 
+		cmd = 0;
 		acquire = obj->local_ref_nr || obj->self_ref_nr ||
 			  obj->shared_ref_nr;
 		if (acquire && !obj->acquired) {
@@ -1929,8 +1941,11 @@ undo:
 		obj->acquire_pending = false;
 		if (!obj->todos) {
 			obj->todos = todos;
-			minib_todos_enqueue_first(todos, &obj->todo);
 			release_obj = false;
+			if (minib_todos_enqueue_first(todos, &obj->todo)) {
+				obj->todos = NULL;
+				release_obj = true;
+			}
 		}
 	}
 	if (release_obj)
@@ -1988,8 +2003,10 @@ undo:
 	// No space in user buffer is ok.
 	if (result == -ENOSPC)
 		result = 0;
-	if (enqueue_back)
-		minib_todos_enqueue_first(todos, todo);
+	if (enqueue_back) {
+		if (minib_todos_enqueue_first(todos, todo))
+			minib_release_todo(todo);
+	}
 	*out_size = s;
 	return result;
 }
@@ -2182,8 +2199,11 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 	if (!thread)
 		return 0;
 
-	guard(mutex)(&proc->threads_mutex);
-	minib_pid_erase(&thread->proc->threads, &thread->node);
+	scoped_guard(mutex, &proc->threads_mutex)
+	{
+		minib_pid_erase(&thread->proc->threads, &thread->node);
+	}
+
 	minib_clear_transactions(thread);
 	minib_put_thread(thread); // Put the init +1 refcount.
 	minib_put_thread(thread);
