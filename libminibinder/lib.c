@@ -82,7 +82,7 @@ int minib_ping(struct minib_driver *d, uint32_t in, uint32_t *out) {
 
 int minib_set_ctx_manager(struct minib_driver *d, struct minib_object *obj) {
     struct minib_set_ctx_manager ctx = { .object = {
-                                             .ptr = (__aligned_u64)(uintptr_t)obj,
+                                             .ref = (__aligned_u64)(uintptr_t)obj,
                                          } };
 
     if (ioctl(d->fd, MINIB_SET_CTX_MANAGER, &ctx) < 0) {
@@ -177,6 +177,64 @@ static int minib_free_buffer(struct minib_driver *d, uint64_t buffer) {
     return 0;
 }
 
+static int minib_write_cmd(struct minib_driver *d, uint32_t cmd,
+                           const void *payload, size_t payload_size) {
+    size_t write_size = sizeof(cmd) + payload_size;
+    char write_buffer[write_size];
+
+    memcpy(write_buffer, &cmd, sizeof(cmd));
+    if (payload_size)
+        memcpy(write_buffer + sizeof(cmd), payload, payload_size);
+
+    struct minib_write_read wr = {
+        .write_size = write_size,
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write_buffer,
+        .read_size = 0,
+        .read_consumed = 0,
+        .read_buffer = 0,
+    };
+    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+// No refcounting: every MBR_ACQUIRE is simply acknowledged.
+static int minib_handle_acquire(struct minib_driver *d, void *buffer) {
+    struct minib_object_ref r;
+    memcpy(&r, buffer, sizeof(r));
+
+    r.type = MINIB_PTR;
+    r.__pad = 0;
+    return minib_write_cmd(d, MBC_ACQUIRE_DONE, &r, sizeof(r));
+}
+
+// No refcounting: nothing to do, the driver expects no answer.
+static int minib_handle_release(struct minib_driver *d, void *buffer) {
+    (void)d;
+    (void)buffer;
+    return 0;
+}
+
+int minib_acquire(struct minib_driver *d, struct minib_ref ref) {
+    struct minib_object_ref r = {
+        .ref = ref.handle,
+        .type = MINIB_HANDLE,
+        .__pad = 0,
+    };
+    return minib_write_cmd(d, MBC_ACQUIRE, &r, sizeof(r));
+}
+
+int minib_release(struct minib_driver *d, struct minib_ref ref) {
+    struct minib_object_ref r = {
+        .ref = ref.handle,
+        .type = MINIB_HANDLE,
+        .__pad = 0,
+    };
+    return minib_write_cmd(d, MBC_RELEASE, &r, sizeof(r));
+}
+
 static int minib_handle_transaction(struct minib_driver *d, void *buffer) {
     struct minib_transaction_data td;
     int result;
@@ -206,7 +264,7 @@ static int minib_handle_transaction(struct minib_driver *d, void *buffer) {
         .sender_euid = td.sender_euid,
     };
 
-    if (target->on_transact(&t, &reply)) {
+    if (target->on_transact(d, &t, &reply)) {
         result = minib_reply(d, &reply);
     } else {
         result = minib_reply_error(d);
@@ -278,73 +336,56 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     if (reply)
         memset(reply, 0, sizeof(*reply));
 
-    while (read < wr.read_consumed) {
-        if (read + sizeof(cmd) > wr.read_consumed)
-            break;
-        memcpy(&cmd, read_buffer + read, sizeof(cmd));
-        if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
-            break;
-        cmd_size = _IOC_SIZE(cmd);
-        if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
-            break;
-        switch (cmd) {
-        case MBR_TRANSACTION_COMPLETE: complete = true; break;
-        case MBR_TRANSACTION:          {
-            minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
-            break;
+    for (;;) {
+        read = 0;
+        while (read < wr.read_consumed) {
+            if (read + sizeof(cmd) > wr.read_consumed)
+                break;
+            memcpy(&cmd, read_buffer + read, sizeof(cmd));
+            if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
+                break;
+            cmd_size = _IOC_SIZE(cmd);
+            if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
+                break;
+            switch (cmd) {
+            case MBR_TRANSACTION_COMPLETE: complete = true; break;
+            case MBR_TRANSACTION:          {
+                minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
+                break;
+            }
+            case MBR_REPLY: {
+                minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
+                return 0;
+            }
+            case MBR_ACQUIRE: {
+                minib_handle_acquire(d, read_buffer + read + sizeof(cmd));
+                break;
+            }
+            case MBR_RELEASE: {
+                minib_handle_release(d, read_buffer + read + sizeof(cmd));
+                break;
+            }
+            default:
+                // break the loop
+                read = wr.read_consumed;
+                break;
+            }
+            read += sizeof(cmd) + cmd_size;
         }
-        case MBR_REPLY: {
-            minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
-            return 0;
-        }
-        default:
-            // break the loop
-            read = wr.read_consumed;
-            break;
-        }
-        read += sizeof(cmd) + cmd_size;
-    }
 
-    wr = (struct minib_write_read){
-        .write_size = 0,
-        .write_consumed = 0,
-        .write_buffer = 0,
-        .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
-        .read_consumed = 0,
-        .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
-    };
-    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
-        return -errno;
+        // No reply yet, block for more work.
+        wr = (struct minib_write_read){
+            .write_size = 0,
+            .write_consumed = 0,
+            .write_buffer = 0,
+            .read_size = MINIB_DEFAULT_WRITE_READ_SIZE,
+            .read_consumed = 0,
+            .read_buffer = (__aligned_u64)(uintptr_t)read_buffer,
+        };
+        if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+            return -errno;
+        }
     }
-
-    read = 0;
-    while (read < wr.read_consumed) {
-        if (read + sizeof(cmd) > wr.read_consumed)
-            break;
-        memcpy(&cmd, read_buffer + read, sizeof(cmd));
-        if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
-            break;
-        cmd_size = _IOC_SIZE(cmd);
-        if (read + sizeof(cmd) + cmd_size > wr.read_consumed)
-            break;
-        switch (cmd) {
-        case MBR_TRANSACTION_COMPLETE: complete = true; break;
-        case MBR_TRANSACTION:          {
-            minib_handle_transaction(d, read_buffer + read + sizeof(cmd));
-            break;
-        }
-        case MBR_REPLY: {
-            minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
-            return 0;
-        }
-        default:
-            // break the loop
-            read = wr.read_consumed;
-            break;
-        }
-        read += sizeof(cmd) + cmd_size;
-    }
-    return -1;
 }
 
 static void *thread_worker(void *arg) {
@@ -408,6 +449,14 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 minib_handle_reply(d, NULL, read_buffer + read + sizeof(cmd));
                 break;
             }
+            case MBR_ACQUIRE: {
+                minib_handle_acquire(d, read_buffer + read + sizeof(cmd));
+                break;
+            }
+            case MBR_RELEASE: {
+                minib_handle_release(d, read_buffer + read + sizeof(cmd));
+                break;
+            }
             default:
                 // break the loop
                 read = wr.read_consumed;
@@ -461,7 +510,7 @@ int minib_write_object(struct minib_data *data, struct minib_object *obj,
                        uint32_t offset) {
     // TODO validate buf size.
     struct minib_object_ref r = {
-        .ptr = (__aligned_u64)(uintptr_t)obj,
+        .ref = (__aligned_u64)(uintptr_t)obj,
         .type = MINIB_PTR,
         .__pad = 0,
     };
@@ -474,7 +523,7 @@ int minib_write_ref(struct minib_data *data, struct minib_ref ref,
                     uint32_t offset) {
     // TODO validate buf size.
     struct minib_object_ref r = {
-        .handle = ref.handle,
+        .ref = ref.handle,
         .type = MINIB_HANDLE,
         .__pad = 0,
     };

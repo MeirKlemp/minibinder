@@ -42,6 +42,12 @@ static const char *minib_cmdstr(u32 cmd)
 		return "MBR_TRANSACTION_COMPLETE";
 	case MBR_REPLY:
 		return "MBR_REPLY";
+	case MBR_ACQUIRE_RELEASE:
+		return "MBR_ACQUIRE_RELEASE";
+	case MBR_ACQUIRE:
+		return "MBR_ACQUIRE";
+	case MBR_RELEASE:
+		return "MBR_RELEASE";
 	default:
 		return "MBR_UNKNOWN";
 	}
@@ -77,16 +83,35 @@ static void minib_print_transaction(struct seq_file *s,
 		kref_read(&t->refcount));
 }
 
+static void minib_print_transactions(struct seq_file *s, struct minib_proc *p,
+				     int indent)
+{
+	struct minib_transaction *t;
+	unsigned long off;
+
+	guard(mutex)(&p->mmap_mutex);
+
+	seq_indent(s, indent);
+	seq_printf(s, "allocated transactions (%u):\n",
+		   p->nr_alloc_transactions);
+	xa_for_each(&p->alloc_transactions, off, t) {
+		seq_indent(s, indent + 1);
+		minib_print_transaction(s, t);
+	}
+}
+
 static void minib_print_todos(struct seq_file *s,
 			      struct minib_todos_queue *todos, int indent)
 {
 	struct minib_todo *e;
 	struct minib_transaction *t;
+	struct minib_object *o;
 
 	guard(spinlock)(&todos->lock);
 
 	seq_indent(s, indent);
-	seq_printf(s, "todos (%u):\n", todos->items);
+	seq_printf(s, "todos%s (%u):\n", todos->is_dead ? ":dead" : "",
+		   todos->items);
 	list_for_each_entry(e, &todos->head, node) {
 		seq_indent(s, indent + 1);
 		seq_puts(s, minib_cmdstr(e->cmd));
@@ -100,6 +125,16 @@ static void minib_print_todos(struct seq_file *s,
 		}
 		case MBR_TRANSACTION_COMPLETE: {
 			seq_puts(s, "\n");
+			break;
+		}
+		case MBR_ACQUIRE_RELEASE:
+		case MBR_ACQUIRE:
+		case MBR_RELEASE: {
+			o = e->obj;
+			seq_printf(s, ": ptr=0x%p %sproc=%u ref=%u\n", o->ptr,
+				   minib_proc_is_alive(o->proc) ? "" : "dead ",
+				   pid_nr(o->proc->pid),
+				   kref_read(&o->refcount));
 			break;
 		}
 		default:
@@ -121,6 +156,11 @@ static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
 	for (t = thread->transaction_stack; t != NULL;) {
 		seq_indent(s, indent + 1);
 		minib_print_transaction(s, t);
+
+		if (t->from == t->to) { // from = to = thread
+			seq_indent(s, indent + 1);
+			minib_print_transaction(s, t);
+		}
 
 		if (t->from == thread)
 			t = t->from_parent;
@@ -177,9 +217,18 @@ static void minib_print_objects(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		o = container_of(e, struct minib_object, node);
 
-		seq_indent(s, indent + 1);
-		seq_printf(s, "0x%p: ref=%u\n", o->ptr,
-			   kref_read(&o->refcount));
+		scoped_guard(spinlock, &o->acquire_lock)
+		{
+			seq_indent(s, indent + 1);
+			seq_printf(
+				s,
+				"0x%p:%s%s%s local=%u self=%u shared=%u ref=%u\n",
+				o->ptr, o->todos ? " queued" : "",
+				o->acquired ? " acquired" : "",
+				o->acquire_pending ? " pending" : "",
+				o->local_ref_nr, o->self_ref_nr,
+				o->shared_ref_nr, kref_read(&o->refcount));
+		}
 	}
 }
 
@@ -190,6 +239,7 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 	struct rb_node *node;
 	struct minib_u64_node *e;
 	struct minib_handle *h;
+	u32 self_ref_nr = 0;
 
 	seq_indent(s, indent);
 	seq_puts(s, "handles:\n");
@@ -210,12 +260,17 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 		e = rb_entry(node, struct minib_u64_node, rb);
 		h = container_of(e, struct minib_handle, node_by_nr);
 
+		scoped_guard(mutex, &h->acquire_mutex)
+		{
+			self_ref_nr = h->self_ref_nr;
+		}
+
 		seq_indent(s, indent + 1);
 		seq_printf(s, "%llu: ", h->nr);
 		if (!minib_object_is_alive(h->ref))
 			seq_puts(s, "dead ");
-		seq_printf(s, "pid=%u object=0x%p ref=%u\n",
-			   pid_nr(h->ref->proc->pid), h->ref->ptr,
+		seq_printf(s, "pid=%u object=0x%p self=%u ref=%u\n",
+			   pid_nr(h->ref->proc->pid), h->ref->ptr, self_ref_nr,
 			   kref_read(&h->refcount));
 	}
 }
@@ -262,6 +317,7 @@ static void minib_print_procs(struct seq_file *s)
 			minib_print_threads(s, p, indent + 1);
 			minib_print_objects(s, p, indent + 1);
 			minib_print_handles(s, p, ctx_manager_obj, indent + 1);
+			minib_print_transactions(s, p, indent + 1);
 			minib_print_todos(s, &p->todos, indent + 1);
 		}
 	}

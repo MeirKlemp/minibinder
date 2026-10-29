@@ -7,7 +7,8 @@
 #include <unistd.h>
 #include <errno.h>
 
-static bool on_transact(struct minib_transaction *t, struct minib_data *reply) {
+static bool on_transact(struct minib_driver *d, struct minib_transaction *t,
+                        struct minib_data *reply) {
     printf("pong_service: transaction with code %u from (%u,%u)\n", t->code,
            t->sender_pid, t->sender_euid);
 
@@ -37,6 +38,8 @@ int main(void) {
         fprintf(stderr, "minib_open: %s\n", minib_strerror(err));
         return 1;
     }
+
+    minib_create_thread_pool(&d);
 
     buf = malloc(24);
     if (!buf) {

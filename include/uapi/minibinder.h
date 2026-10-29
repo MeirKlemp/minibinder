@@ -27,17 +27,14 @@ struct minib_ping {
 	__u32 out;
 };
 
-enum minib_object_ref_type : __u32 {
+enum minib_object_ref_type {
 	MINIB_PTR,
 	MINIB_HANDLE,
 };
 
 struct minib_object_ref {
-	union {
-		__aligned_u64 ptr;
-		__aligned_u64 handle;
-	};
-	enum minib_object_ref_type type;
+	__aligned_u64 ref;
+	__u32 type;
 	__u32 __pad;
 };
 #define MINIB_OBJECT_REF_ALIGNMENT 8
@@ -96,9 +93,14 @@ struct minib_free_buffer {
 #define MBC_RETURN_FROM_LOOPER _IO(MINIB_WRITE_MAGIC, 3)
 #define MBC_FREE_BUFFER _IOW(MINIB_WRITE_MAGIC, 4, struct minib_free_buffer)
 #define MBC_REPLY _IOW(MINIB_WRITE_MAGIC, 5, struct minib_transaction_data)
+#define MBC_ACQUIRE _IOW(MINIB_WRITE_MAGIC, 6, struct minib_object_ref)
+#define MBC_ACQUIRE_DONE _IOW(MINIB_WRITE_MAGIC, 7, struct minib_object_ref)
+#define MBC_RELEASE _IOW(MINIB_WRITE_MAGIC, 8, struct minib_object_ref)
 
 #define MBR_TRANSACTION _IOR(MINIB_READ_MAGIC, 0, struct minib_transaction_data)
 #define MBR_TRANSACTION_COMPLETE _IO(MINIB_READ_MAGIC, 1)
 #define MBR_REPLY _IOR(MINIB_READ_MAGIC, 2, struct minib_transaction_data)
+#define MBR_ACQUIRE _IOR(MINIB_READ_MAGIC, 3, struct minib_object_ref)
+#define MBR_RELEASE _IOR(MINIB_READ_MAGIC, 4, struct minib_object_ref)
 
 #endif

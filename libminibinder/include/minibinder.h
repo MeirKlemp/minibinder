@@ -55,7 +55,8 @@ struct minib_transaction {
 };
 
 struct minib_object {
-    bool (*on_transact)(struct minib_transaction *t, struct minib_data *reply);
+    bool (*on_transact)(struct minib_driver *d, struct minib_transaction *t,
+                        struct minib_data *reply);
 };
 
 struct minib_ref {
@@ -87,6 +88,10 @@ MINIB_API int minib_set_ctx_manager(struct minib_driver *d,
 
 MINIB_API int minib_transact(struct minib_driver *d, struct minib_ref ref,
                              struct minib_transaction *t, struct minib_data *reply);
+
+MINIB_API int minib_acquire(struct minib_driver *d, struct minib_ref ref);
+
+MINIB_API int minib_release(struct minib_driver *d, struct minib_ref ref);
 
 MINIB_API int minib_create_thread_pool(struct minib_driver *d);
 
