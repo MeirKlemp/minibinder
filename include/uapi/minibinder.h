@@ -64,7 +64,7 @@ struct minib_write_read {
 #define MINIB_WRITE_READ _IOWR(MINIB_IOCTL_MAGIC, 4, struct minib_write_read)
 
 struct minib_transaction_data {
-	__aligned_u64 target;
+	struct minib_object_ref target;
 	__u32 code;
 	__u32 flags;
 	__aligned_u64 buffer;

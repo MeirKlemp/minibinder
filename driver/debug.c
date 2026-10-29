@@ -33,6 +33,18 @@ static void minib_print_mmap(struct seq_file *s, struct minib_proc *p,
 	seq_printf(s, "gen pool avail: %lu\n", gen_pool_avail(p->mmap_pool));
 }
 
+static const char *minib_reftype_str(u32 type)
+{
+	switch (type) {
+	case MINIB_PTR:
+		return "obj";
+	case MINIB_HANDLE:
+		return "handle";
+	default:
+		return "unk";
+	}
+}
+
 static const char *minib_cmdstr(u32 cmd)
 {
 	switch (cmd) {
@@ -76,8 +88,9 @@ static void minib_print_transaction(struct seq_file *s,
 
 	seq_printf(
 		s,
-		" target=0x%p code=%u sender pid=%u euid=%u size=%u offsets=%u alloc size=%u ref=%u\n",
-		u64_to_user_ptr(t->data.target), t->data.code,
+		" target=0x%p (%s) code=%u sender pid=%u euid=%u size=%u offsets=%u alloc size=%u ref=%u\n",
+		u64_to_user_ptr(t->data.target.ref),
+		minib_reftype_str(t->data.target.type), t->data.code,
 		t->data.sender_pid, t->data.sender_euid, t->data.size,
 		t->data.nr_offsets, t->allocation_size,
 		kref_read(&t->refcount));

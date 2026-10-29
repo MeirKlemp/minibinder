@@ -99,7 +99,6 @@ static int minib_reply(struct minib_driver *d, struct minib_data *data) {
     char write_buffer[write_size];
 
     memset(&td, 0, sizeof(td));
-    td.target = 0;
     td.code = 0, td.flags = 0;
     td.buffer = (__aligned_u64)(uintptr_t)data->buf;
     td.size = (__aligned_u64)data->size;
@@ -130,7 +129,6 @@ static int minib_reply_error(struct minib_driver *d) {
     char write_buffer[write_size];
 
     memset(&td, 0, sizeof(td));
-    td.target = 0;
     td.code = 0, td.flags = 0;
     td.buffer = 0;
     td.size = 0;
@@ -241,7 +239,7 @@ static int minib_handle_transaction(struct minib_driver *d, void *buffer) {
 
     memcpy(&td, buffer, sizeof(td));
 
-    struct minib_object *target = (struct minib_object *)(uintptr_t)td.target;
+    struct minib_object *target = (struct minib_object *)(uintptr_t)td.target.ref;
     struct minib_data data = {
         .buf = td.size ? (d->base + td.buffer) : NULL,
         .size = td.size,
@@ -311,7 +309,8 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
     bool complete = false;
 
     memset(&td, 0, sizeof(td));
-    td.target = (__aligned_u64)ref.handle;
+    td.target.ref = (__aligned_u64)ref.handle;
+    td.target.type = MINIB_HANDLE;
     td.code = (__u32)t->code, td.flags = (__u32)t->flags;
     td.buffer = (__aligned_u64)(uintptr_t)t->data.buf;
     td.size = (__aligned_u64)t->data.size;

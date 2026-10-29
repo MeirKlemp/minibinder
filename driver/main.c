@@ -1469,28 +1469,34 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out_free_todo;
 	}
 
-	if (td->target == 0)
-		target = minib_ctx_manager_get();
-	else {
-		scoped_guard(mutex, &proc->handles_mutex)
-		{
-			handle = minib_find_handle(&proc->handles_by_nr,
-						   td->target);
-			if (handle && minib_object_is_alive(handle->ref))
-				target = minib_get_object(handle->ref);
-		}
-
-		// Search in proc's objects instead of handles
-		// In that case, this thread will handle the transaction.
-		if (!target) {
-			scoped_guard(mutex, &proc->objects_mutex)
+	switch (td->target.type) {
+	case MINIB_HANDLE: {
+		if (td->target.ref == 0)
+			target = minib_ctx_manager_get();
+		else {
+			scoped_guard(mutex, &proc->handles_mutex)
 			{
-				target = minib_find_object(&proc->objects,
-							   td->target);
-				minib_get_object(target);
-				target_todos = &thread->todos;
+				handle = minib_find_handle(&proc->handles_by_nr,
+							   td->target.ref);
+				if (handle &&
+				    minib_object_is_alive(handle->ref))
+					target = minib_get_object(handle->ref);
 			}
 		}
+		break;
+	}
+	case MINIB_PTR: {
+		scoped_guard(mutex, &proc->objects_mutex)
+		{
+			target = minib_find_object(&proc->objects,
+						   td->target.ref);
+			minib_get_object(target);
+			target_todos = &thread->todos;
+		}
+		break;
+	}
+	default:
+		break;
 	}
 
 	if (!target) {
@@ -1498,7 +1504,9 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out_free_todo;
 	}
 
-	td->target = (__u64)(uintptr_t)target->ptr;
+	td->target.ref = (__u64)(uintptr_t)target->ptr;
+	td->target.type = MINIB_PTR;
+	td->target.__pad = 0;
 
 	if (td->size == 0) {
 		td->buffer = 0;
@@ -1631,7 +1639,7 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 			goto out_free_alloc;
 	}
 
-	td->target = 0;
+	memset(&td->target, 0, sizeof(td->target));
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
