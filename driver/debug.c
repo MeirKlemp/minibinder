@@ -212,11 +212,11 @@ static void minib_print_handles(struct seq_file *s, struct minib_proc *p,
 
 		seq_indent(s, indent + 1);
 		seq_printf(s, "%llu: ", h->nr);
-		if (!minib_object_is_alive(ctx_manager_obj))
+		if (!minib_object_is_alive(h->ref))
 			seq_puts(s, "dead ");
 		seq_printf(s, "pid=%u object=0x%p ref=%u\n",
-			   pid_nr(ctx_manager_obj->proc->pid),
-			   ctx_manager_obj->ptr, kref_read(&h->refcount));
+			   pid_nr(h->ref->proc->pid), h->ref->ptr,
+			   kref_read(&h->refcount));
 	}
 }
 
