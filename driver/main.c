@@ -61,6 +61,13 @@ struct minib_context minib_context = {
 	},
 	.procs_mutex = __MUTEX_INITIALIZER(minib_context.procs_mutex),
 	.procs = RB_ROOT,
+
+	.procs_cache = NULL,
+	.threads_cache = NULL,
+	.todos_cache = NULL,
+	.objects_cache = NULL,
+	.handles_cache = NULL,
+	.transactions_cache = NULL,
 };
 
 static void minib_release_thread(struct kref *ref)
@@ -72,7 +79,7 @@ static void minib_release_thread(struct kref *ref)
 	minib_put_proc(thread->proc);
 	put_pid(thread->tid);
 
-	kfree(thread);
+	kmem_cache_free(minib_context.threads_cache, thread);
 }
 
 void minib_put_thread(struct minib_thread *thread)
@@ -159,7 +166,7 @@ static void minib_release_handle_mutex(struct kref *ref)
 
 	minib_put_object_mutex(h->ref);
 	minib_put_proc(h->proc);
-	kfree(h);
+	kmem_cache_free(minib_context.handles_cache, h);
 }
 
 void minib_put_handle_mutex(struct minib_handle *h)
@@ -337,7 +344,7 @@ static void minib_release_proc(struct kref *ref)
 	struct minib_proc *proc =
 		container_of(ref, struct minib_proc, refcount);
 	put_pid(proc->pid);
-	kfree(proc);
+	kmem_cache_free(minib_context.procs_cache, proc);
 }
 
 void minib_put_proc(struct minib_proc *proc)
@@ -489,7 +496,7 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 		return thread;
 
 	tid = get_pid(task_pid(current));
-	thread = kzalloc_obj(struct minib_thread, GFP_KERNEL);
+	thread = kmem_cache_zalloc(minib_context.threads_cache, GFP_KERNEL);
 	if (!thread)
 		goto out_put_pid;
 
@@ -607,7 +614,7 @@ static void minib_release_transaction(struct kref *ref)
 		container_of(ref, struct minib_transaction, refcount);
 	minib_put_thread(t->from);
 	minib_put_thread(t->to);
-	kfree(t);
+	kmem_cache_free(minib_context.transactions_cache, t);
 }
 
 void minib_put_transaction(struct minib_transaction *t)
@@ -656,7 +663,7 @@ static void minib_release_object_mutex(struct kref *ref)
 	mutex_unlock(&obj->proc->objects_mutex);
 
 	minib_put_proc(obj->proc);
-	kfree(obj);
+	kmem_cache_free(minib_context.objects_cache, obj);
 }
 
 void minib_put_object_mutex(struct minib_object *obj)
@@ -714,7 +721,7 @@ static int minib_create_object(struct minib_object **obj,
 		goto out;
 	}
 
-	o = kzalloc_obj(struct minib_object, GFP_KERNEL);
+	o = kmem_cache_zalloc(minib_context.objects_cache, GFP_KERNEL);
 	if (!o) {
 		result = -ENOMEM;
 		goto out;
@@ -969,7 +976,7 @@ static int minib_create_handle(struct minib_handle **handle,
 		goto out_set_handle;
 	}
 
-	h = kzalloc_obj(struct minib_handle, GFP_KERNEL);
+	h = kmem_cache_zalloc(minib_context.handles_cache, GFP_KERNEL);
 	if (!h) {
 		result = -ENOMEM;
 		goto out;
@@ -1432,21 +1439,22 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out;
 	}
 
-	transaction = kzalloc_obj(struct minib_transaction, GFP_KERNEL);
+	transaction =
+		kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
 	if (!transaction) {
 		result = -ENOMEM;
 		goto out;
 	}
 	minib_init_transaction(transaction, thread, NULL);
 
-	todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
+	todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
 	if (!todo) {
 		result = -ENOMEM;
 		goto out;
 	}
 	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL, NULL, true);
 
-	target_todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
+	target_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
 	if (!target_todo) {
 		result = -ENOMEM;
 		goto out_free_todo;
@@ -1589,14 +1597,14 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		goto out;
 	}
 
-	reply = kzalloc_obj(struct minib_transaction, GFP_KERNEL);
+	reply = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
 	if (!reply) {
 		result = -ENOMEM;
 		goto out;
 	}
 	minib_init_transaction(reply, thread, target);
 
-	target_todo = kzalloc_obj(struct minib_todo, GFP_KERNEL);
+	target_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
 	if (!target_todo) {
 		result = -ENOMEM;
 		goto out;
@@ -2155,7 +2163,7 @@ static int minib_open(struct inode *inode, struct file *filp)
 		goto out_put_pid;
 	}
 
-	proc = kzalloc_obj(struct minib_proc, GFP_KERNEL);
+	proc = kmem_cache_zalloc(minib_context.procs_cache, GFP_KERNEL);
 	if (!proc) {
 		result = -ENOMEM;
 		goto out_put_pid;
@@ -2332,6 +2340,50 @@ static int minib_mmap(struct file *filp, struct vm_area_struct *vma)
 	return 0;
 }
 
+static int minib_create_caches(void)
+{
+	minib_context.procs_cache = KMEM_CACHE(minib_proc, SLAB_HWCACHE_ALIGN);
+	if (!minib_context.procs_cache)
+		return -ENOMEM;
+
+	minib_context.threads_cache =
+		KMEM_CACHE(minib_thread, SLAB_HWCACHE_ALIGN);
+	if (!minib_context.threads_cache)
+		return -ENOMEM;
+
+	minib_context.todos_cache = KMEM_CACHE(minib_todo, SLAB_HWCACHE_ALIGN);
+	if (!minib_context.todos_cache)
+		return -ENOMEM;
+
+	minib_context.objects_cache =
+		KMEM_CACHE(minib_object, SLAB_HWCACHE_ALIGN);
+	if (!minib_context.objects_cache)
+		return -ENOMEM;
+
+	minib_context.handles_cache =
+		KMEM_CACHE(minib_handle, SLAB_HWCACHE_ALIGN);
+	if (!minib_context.handles_cache)
+		return -ENOMEM;
+
+	// Whitelist copying transaction data into userspace.
+	minib_context.transactions_cache = KMEM_CACHE_USERCOPY(
+		minib_transaction, SLAB_HWCACHE_ALIGN, data);
+	if (!minib_context.transactions_cache)
+		return -ENOMEM;
+
+	return 0;
+}
+
+static void minib_destroy_caches(void)
+{
+	kmem_cache_destroy(minib_context.procs_cache);
+	kmem_cache_destroy(minib_context.threads_cache);
+	kmem_cache_destroy(minib_context.todos_cache);
+	kmem_cache_destroy(minib_context.objects_cache);
+	kmem_cache_destroy(minib_context.handles_cache);
+	kmem_cache_destroy(minib_context.transactions_cache);
+}
+
 static const struct file_operations minib_fops = {
 	.owner = THIS_MODULE,
 	.open = minib_open,
@@ -2352,8 +2404,13 @@ static struct miscdevice minib_misc = {
 
 static int __init minib_init(void)
 {
-	int result = misc_register(&minib_misc);
+	int result = 0;
 
+	result = minib_create_caches();
+	if (result)
+		goto out;
+
+	result = misc_register(&minib_misc);
 	if (result)
 		goto out;
 
@@ -2366,6 +2423,7 @@ static void __exit minib_exit(void)
 {
 	minib_debug_destroy();
 	misc_deregister(&minib_misc);
+	minib_destroy_caches();
 }
 
 module_init(minib_init);

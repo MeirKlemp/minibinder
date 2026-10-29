@@ -153,7 +153,7 @@ void minib_release_todo(struct minib_todo *todo)
 	t = todo->transaction;
 
 	if (todo->free_on_release)
-		kfree(todo);
+		kmem_cache_free(minib_context.todos_cache, todo);
 
 	minib_put_transaction(t);
 }

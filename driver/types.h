@@ -11,6 +11,7 @@
 #include <linux/genalloc.h>
 #include <linux/xarray.h>
 #include <linux/wait.h>
+#include <linux/slab.h>
 
 #include <uapi/minibinder.h>
 
@@ -29,8 +30,6 @@
  *   locks
  * * minib_object locks before minib_todos_queue locks
  */
-
-// TODO create freelists for frequently created types here.
 
 #define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
 
@@ -158,6 +157,13 @@ struct minib_context {
 	struct minib_ctx_manager ctx_manager;
 	struct mutex procs_mutex;
 	struct rb_root procs;
+
+	struct kmem_cache *procs_cache;
+	struct kmem_cache *threads_cache;
+	struct kmem_cache *todos_cache;
+	struct kmem_cache *objects_cache;
+	struct kmem_cache *handles_cache;
+	struct kmem_cache *transactions_cache;
 };
 
 extern struct minib_context minib_context;
