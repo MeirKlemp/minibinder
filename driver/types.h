@@ -188,4 +188,7 @@ void minib_put_handle_mutex(struct minib_handle *h);
 struct minib_object *minib_ctx_manager_get(void);
 
 bool minib_has_work(struct minib_thread *thread);
+
+void minib_wakeup_thread(struct minib_thread *thread);
+void minib_wakeup_looper(struct minib_proc *proc);
 #endif

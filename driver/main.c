@@ -132,7 +132,7 @@ static int minib_wait_for_work(struct minib_thread *thread)
 	return result;
 }
 
-static inline void minib_wakeup_thread(struct minib_thread *thread)
+void minib_wakeup_thread(struct minib_thread *thread)
 {
 	struct minib_wakeup_filter filter = { .thread_to_wakeup = thread,
 					      .wakeup_loopers = false };
@@ -140,7 +140,7 @@ static inline void minib_wakeup_thread(struct minib_thread *thread)
 	__wake_up(&thread->proc->rq, TASK_NORMAL, 1, &filter);
 }
 
-static inline void minib_wakeup_looper(struct minib_proc *proc)
+void minib_wakeup_looper(struct minib_proc *proc)
 {
 	struct minib_wakeup_filter filter = { .thread_to_wakeup = NULL,
 					      .wakeup_loopers = true };

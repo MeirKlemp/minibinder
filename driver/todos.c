@@ -113,18 +113,32 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd,
 static void minib_release_todo_of_queue(struct minib_todo *todo,
 					struct minib_todos_queue *todos)
 {
+	struct minib_proc *obj_proc = NULL;
 	struct minib_object *release_obj = NULL;
 
-	if (todo->obj) {
-		scoped_guard(spinlock, &todo->obj->acquire_lock)
-		{
-			if (todos == todo->obj->todos) {
-				todo->obj->todos = NULL;
-				release_obj = todo->obj;
+	if (!todo->obj)
+		goto release;
+
+	obj_proc = todo->obj->proc;
+	scoped_guard(spinlock, &todo->obj->acquire_lock)
+	{
+		if (todos != todo->obj->todos)
+			goto release;
+
+		if (&obj_proc->todos != todo->obj->todos) {
+			// Move todo to proc todos instead of releasing it.
+			if (!minib_todos_enqueue(&obj_proc->todos, todo)) {
+				todo->obj->todos = &obj_proc->todos;
+				minib_wakeup_looper(obj_proc);
+				return;
 			}
 		}
+
+		todo->obj->todos = NULL;
+		release_obj = todo->obj;
 	}
 
+release:
 	minib_release_todo(todo);
 	minib_put_object_mutex(release_obj);
 }
