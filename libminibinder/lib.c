@@ -456,6 +456,7 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 minib_handle_release(d, read_buffer + read + sizeof(cmd));
                 break;
             }
+            case MBR_TRANSACTION_COMPLETE: break;
             default:
                 // break the loop
                 read = wr.read_consumed;

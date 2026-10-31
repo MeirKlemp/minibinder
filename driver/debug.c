@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
+#define pr_fmt(fmt) "minibinder: " fmt
+
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 
@@ -365,4 +367,31 @@ void minib_debug_create(void)
 void minib_debug_destroy(void)
 {
 	debugfs_remove_recursive(minib_debug_dent);
+}
+
+void minib_debug_dump_to_dmesg(void)
+{
+	struct seq_file m = {};
+	size_t size = SZ_16K;
+	char *p, *line;
+
+	/* +1 so the buffer is always NUL-terminated, even on overflow */
+	m.buf = kvzalloc(size + 1, GFP_KERNEL);
+	if (!m.buf)
+		return;
+	m.size = size;
+	m.private = NULL;
+
+	minib_debug_show(&m, NULL);
+
+	if (seq_has_overflowed(&m))
+		pr_warn("debugfs dump truncated, increase buffer\n");
+
+	/* printk records are limited to ~1KB, so print line by line */
+	p = m.buf;
+	while ((line = strsep(&p, "\n")) != NULL)
+		if (*line)
+			pr_info("%s\n", line);
+
+	kvfree(m.buf);
 }

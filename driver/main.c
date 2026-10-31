@@ -1539,10 +1539,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
-	result = minib_todos_enqueue(&thread->todos, todo);
-	if (result)
-		goto out_free_alloc;
-
+	minib_todos_enqueue(&thread->todos, todo);
 	minib_thread_push_sender_stack(thread, transaction);
 
 	if (!target_todos)
@@ -1556,7 +1553,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 	goto out;
 
 out_undo_todo_and_stack:
-	minib_todos_dequeue_last(&thread->todos);
+	minib_todos_dequeue_item(&thread->todos, todo);
 	minib_thread_pop_sender_stack(thread);
 	minib_put_transaction(transaction);
 out_free_alloc:
@@ -1573,7 +1570,7 @@ out:
 
 static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 {
-	struct minib_todo *target_todo = NULL;
+	struct minib_todo *todo = NULL, *target_todo = NULL;
 	struct minib_transaction *transaction = NULL, *reply = NULL;
 	struct minib_transaction_data *td = NULL;
 	struct minib_thread *target = NULL;
@@ -1603,6 +1600,13 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		goto out;
 	}
 	minib_init_transaction(reply, thread, target);
+
+	todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
+	if (!todo) {
+		result = -ENOMEM;
+		goto out;
+	}
+	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL, NULL, true);
 
 	target_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
 	if (!target_todo) {
@@ -1651,17 +1655,23 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
+	minib_todos_enqueue(&thread->todos, todo);
+
 	result = minib_todos_enqueue(&target->todos, target_todo);
 	if (result)
-		goto out_free_alloc;
+		goto out_undo_todo;
 
-	minib_wakeup_thread(target);
+	if (target != thread)
+		minib_wakeup_thread(target);
 	goto out;
 
+out_undo_todo:
+	minib_todos_dequeue_item(&thread->todos, todo);
 out_free_alloc:
 	if (td->size)
 		minib_free_alloc(target->proc, off, NULL);
 out_free_todo:
+	minib_release_todo(todo);
 	minib_release_todo(target_todo);
 out:
 	minib_put_transaction(transaction);

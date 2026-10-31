@@ -4,5 +4,6 @@
 
 void minib_debug_create(void);
 void minib_debug_destroy(void);
+void minib_debug_dump_to_dmesg(void);
 
 #endif
