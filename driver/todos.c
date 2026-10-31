@@ -88,7 +88,7 @@ struct minib_todo *minib_todos_dequeue_item(struct minib_todos_queue *todos,
 {
 	guard(spinlock)(&todos->lock);
 
-	if (todos->is_dead || !todos->items)
+	if (!todos->items)
 		return NULL;
 
 	if (item && !list_empty(&item->node)) {
