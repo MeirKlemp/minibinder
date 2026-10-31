@@ -119,6 +119,7 @@ static void minib_print_todos(struct seq_file *s,
 	struct minib_todo *e;
 	struct minib_transaction *t;
 	struct minib_object *o;
+	u32 i = 0;
 
 	guard(spinlock)(&todos->lock);
 
@@ -127,7 +128,7 @@ static void minib_print_todos(struct seq_file *s,
 		   todos->items);
 	list_for_each_entry(e, &todos->head, node) {
 		seq_indent(s, indent + 1);
-		seq_puts(s, minib_cmdstr(e->cmd));
+		seq_printf(s, "%d: %s", i++, minib_cmdstr(e->cmd));
 		switch (e->cmd) {
 		case MBR_TRANSACTION:
 		case MBR_REPLY: {
