@@ -161,6 +161,7 @@ static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
 			      int indent)
 {
 	struct minib_transaction *t;
+	u32 i = 0;
 
 	guard(mutex)(&thread->ts_mutex);
 
@@ -168,10 +169,12 @@ static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
 	seq_printf(s, "stack (%u):\n", thread->nr_transactions);
 	for (t = thread->transaction_stack; t != NULL;) {
 		seq_indent(s, indent + 1);
+		seq_printf(s, "%d: ", i++);
 		minib_print_transaction(s, t);
 
 		if (t->from == t->to) { // from = to = thread
 			seq_indent(s, indent + 1);
+			seq_printf(s, "%d: ", i++);
 			minib_print_transaction(s, t);
 		}
 
