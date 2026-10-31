@@ -1698,30 +1698,6 @@ static void minib_return_from_looper(struct minib_thread *thread)
 	wake_up_interruptible_all(&thread->proc->rq);
 }
 
-inline bool minib_has_work(struct minib_thread *thread)
-{
-	if (!minib_proc_is_alive(thread->proc))
-		return true;
-	if (READ_ONCE(thread->todos.items) > 0)
-		return true;
-	if (READ_ONCE(thread->return_from_looper))
-		return true;
-	return READ_ONCE(thread->looper) &&
-	       READ_ONCE(thread->proc->todos.items) > 0;
-}
-
-static int minib_park(struct minib_thread *thread)
-{
-	int result;
-
-	WRITE_ONCE(thread->parked, true);
-	result = minib_wait_for_work(thread);
-	WRITE_ONCE(thread->parked, false);
-	if (!minib_proc_is_alive(thread->proc))
-		return -ENODEV;
-	return result;
-}
-
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 {
 	struct minib_free_buffer fb;
@@ -1834,8 +1810,106 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 	return result;
 }
 
-static int minib_write_cmd(void __user *target, u32 size, u32 cmd,
-			   void *cmd_buf, u32 cmd_buf_size, u32 *out_size)
+static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
+{
+	u32 cmd, cmd_size, wsize;
+	void __user *wbuf = NULL;
+	int result = 0;
+
+	wsize = wr->write_size;
+
+	while (wr->write_consumed + sizeof(cmd) <= wsize) {
+		wbuf = u64_to_user_ptr(wr->write_buffer) + wr->write_consumed;
+		if (copy_from_user(&cmd, wbuf, sizeof(cmd)))
+			return -EFAULT;
+		if (_IOC_TYPE(cmd) != MINIB_WRITE_MAGIC)
+			return -ENOTTY;
+		cmd_size = _IOC_SIZE(cmd);
+		if (wr->write_consumed + sizeof(cmd) + cmd_size > wsize)
+			return -EINVAL;
+
+		switch (cmd) {
+		case MBC_TRANSACTION: {
+			result = minib_write_transaction(thread,
+							 wbuf + sizeof(cmd));
+			break;
+		}
+		case MBC_ENTER_LOOPER: {
+			result = 0;
+			minib_enter_looper(thread);
+			break;
+		}
+		case MBC_EXIT_LOOPER: {
+			result = 0;
+			minib_exit_looper(thread);
+			break;
+		}
+		case MBC_RETURN_FROM_LOOPER: {
+			result = 0;
+			minib_return_from_looper(thread);
+			break;
+		}
+		case MBC_FREE_BUFFER: {
+			result = minib_free_buffer(thread, wbuf + sizeof(cmd));
+			break;
+		}
+		case MBC_REPLY: {
+			result = minib_write_reply(thread, wbuf + sizeof(cmd));
+			break;
+		}
+		case MBC_ACQUIRE: {
+			result = minib_acquire_release(
+				thread, wbuf + sizeof(cmd), true);
+			break;
+		}
+		case MBC_ACQUIRE_DONE: {
+			result = minib_acquire_done(thread, wbuf + sizeof(cmd));
+			break;
+		}
+		case MBC_RELEASE: {
+			result = minib_acquire_release(
+				thread, wbuf + sizeof(cmd), false);
+			break;
+		}
+		default:
+			return -ENOTTY;
+		}
+
+		if (result)
+			return result;
+		wr->write_consumed += sizeof(cmd) + cmd_size;
+	}
+	if (wr->write_consumed != wsize)
+		return -EINVAL;
+	return 0;
+}
+
+inline bool minib_has_work(struct minib_thread *thread)
+{
+	if (!minib_proc_is_alive(thread->proc))
+		return true;
+	if (READ_ONCE(thread->todos.items) > 0)
+		return true;
+	if (READ_ONCE(thread->return_from_looper))
+		return true;
+	return READ_ONCE(thread->looper) &&
+	       READ_ONCE(thread->proc->todos.items) > 0;
+}
+
+static int minib_park(struct minib_thread *thread)
+{
+	int result;
+
+	WRITE_ONCE(thread->parked, true);
+	result = minib_wait_for_work(thread);
+	WRITE_ONCE(thread->parked, false);
+	if (!minib_proc_is_alive(thread->proc))
+		return -ENODEV;
+	return result;
+}
+
+static int minib_do_cmd_work(void __user *target, u32 size, u32 cmd,
+			     void *cmd_buf, u32 cmd_buf_size, u32 *out_size)
 {
 	u32 cmd_size = _IOC_SIZE(cmd);
 
@@ -1869,8 +1943,8 @@ static int minib_do_transaction_work(struct minib_thread *thread, u32 cmd,
 	t->data.sender_euid = from_kuid_munged(current_user_ns(), t->from_euid);
 	t->data.sender_pid = pid_vnr(t->from->proc->pid);
 
-	result = minib_write_cmd(rbuf, size, cmd, &t->data, sizeof(t->data),
-				 out_size);
+	result = minib_do_cmd_work(rbuf, size, cmd, &t->data, sizeof(t->data),
+				   out_size);
 	if (result)
 		goto undo;
 
@@ -1937,8 +2011,8 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	if (!cmd)
 		goto out;
 
-	result = minib_write_cmd(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
-				 out_size);
+	result = minib_do_cmd_work(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
+				   out_size);
 	if (result)
 		goto undo;
 
@@ -1995,8 +2069,8 @@ static int minib_do_work(struct minib_thread *thread,
 						      &wrote);
 			enqueue_back = false;
 		} else {
-			result = minib_write_cmd(rbuf, size, todo->cmd, NULL, 0,
-						 &wrote);
+			result = minib_do_cmd_work(rbuf, size, todo->cmd, NULL,
+						   0, &wrote);
 			enqueue_back = true;
 		}
 
@@ -2027,120 +2101,64 @@ undo:
 	return result;
 }
 
+static int minib_read(struct minib_thread *thread, struct minib_write_read *wr)
+{
+	void __user *rbuf = u64_to_user_ptr(wr->read_buffer);
+	u32 cmd, rsize, work_size;
+	int result = 0;
+
+	wr->read_consumed = 0;
+	rsize = wr->read_size;
+
+	if (wr->read_consumed + sizeof(cmd) > rsize)
+		return 0;
+
+	result = minib_park(thread);
+	if (result)
+		return result;
+
+	result = minib_do_work(thread, &thread->todos, rbuf,
+			       rsize - wr->read_consumed, &work_size);
+	if (result || work_size) {
+		wr->read_consumed += work_size;
+		return result;
+	}
+
+	if (thread->looper) {
+		result = minib_do_work(thread, &thread->proc->todos, rbuf,
+				       rsize - wr->read_consumed, &work_size);
+		if (result || work_size) {
+			wr->read_consumed += work_size;
+			return result;
+		}
+	}
+
+	return 0;
+}
+
 static int minib_write_read(struct minib_thread *thread, void __user *ubuf)
 {
 	struct minib_write_read wr;
-	u32 cmd, cmd_size, wsize, rsize, work_size;
-	void __user *wbuf, __user *rbuf;
 	int result = 0;
 
 	if (copy_from_user(&wr, ubuf, sizeof(wr)))
 		return -EFAULT;
 
-	wsize = wr.write_size;
-	rsize = wr.read_size;
 	if (wr.write_size > MINIB_MAX_WRITE_READ_SIZE)
 		return -EINVAL;
 	if (wr.read_size > MINIB_MAX_WRITE_READ_SIZE)
 		return -EINVAL;
 
-	if (wsize > 0) {
-		while (wr.write_consumed + sizeof(cmd) <= wsize) {
-			wbuf = u64_to_user_ptr(wr.write_buffer) +
-			       wr.write_consumed;
-			if (copy_from_user(&cmd, wbuf, sizeof(cmd)))
-				return -EFAULT;
-			if (_IOC_TYPE(cmd) != MINIB_WRITE_MAGIC)
-				return -ENOTTY;
-			cmd_size = _IOC_SIZE(cmd);
-			if (wr.write_consumed + sizeof(cmd) + cmd_size > wsize)
-				return -EINVAL;
-
-			switch (cmd) {
-			case MBC_TRANSACTION: {
-				result = minib_write_transaction(
-					thread, wbuf + sizeof(cmd));
-				break;
-			}
-			case MBC_ENTER_LOOPER: {
-				result = 0;
-				minib_enter_looper(thread);
-				break;
-			}
-			case MBC_EXIT_LOOPER: {
-				result = 0;
-				minib_exit_looper(thread);
-				break;
-			}
-			case MBC_RETURN_FROM_LOOPER: {
-				result = 0;
-				minib_return_from_looper(thread);
-				break;
-			}
-			case MBC_FREE_BUFFER: {
-				result = minib_free_buffer(thread,
-							   wbuf + sizeof(cmd));
-				break;
-			}
-			case MBC_REPLY: {
-				result = minib_write_reply(thread,
-							   wbuf + sizeof(cmd));
-				break;
-			}
-			case MBC_ACQUIRE: {
-				result = minib_acquire_release(
-					thread, wbuf + sizeof(cmd), true);
-				break;
-			}
-			case MBC_ACQUIRE_DONE: {
-				result = minib_acquire_done(thread,
-							    wbuf + sizeof(cmd));
-				break;
-			}
-			case MBC_RELEASE: {
-				result = minib_acquire_release(
-					thread, wbuf + sizeof(cmd), false);
-				break;
-			}
-			default:
-				return -ENOTTY;
-			}
-
-			if (result)
-				return result;
-			wr.write_consumed += sizeof(cmd) + cmd_size;
-		}
-		if (wr.write_consumed != wsize)
-			return -EINVAL;
-	}
-
-	if (rsize > 0) {
-		wr.read_consumed = 0;
-		rbuf = u64_to_user_ptr(wr.read_buffer);
-
-		if (wr.read_consumed + sizeof(cmd) > rsize)
-			goto out_copy_wr;
-
-		result = minib_park(thread);
+	if (wr.write_size) {
+		result = minib_write(thread, &wr);
 		if (result)
 			goto out_copy_wr;
+	}
 
-		result = minib_do_work(thread, &thread->todos, rbuf,
-				       rsize - wr.read_consumed, &work_size);
-		if (result || work_size) {
-			wr.read_consumed += work_size;
+	if (wr.read_size) {
+		result = minib_read(thread, &wr);
+		if (result)
 			goto out_copy_wr;
-		}
-
-		if (thread->looper) {
-			result = minib_do_work(thread, &thread->proc->todos,
-					       rbuf, rsize - wr.read_consumed,
-					       &work_size);
-			if (result || work_size) {
-				wr.read_consumed += work_size;
-				goto out_copy_wr;
-			}
-		}
 	}
 
 out_copy_wr:
