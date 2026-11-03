@@ -85,6 +85,7 @@ struct minib_thread {
 	struct minib_pid_node node;
 	struct pid *tid;
 	struct kref refcount;
+	bool is_alive;
 
 	struct minib_proc *proc; // strong reference
 
@@ -179,6 +180,7 @@ bool minib_proc_is_alive(struct minib_proc *proc);
 
 void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
+bool minib_thread_is_alive(struct minib_thread *thread);
 
 void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 		     struct minib_transaction *t, struct minib_object *obj,

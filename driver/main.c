@@ -96,6 +96,13 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
+bool minib_thread_is_alive(struct minib_thread *thread)
+{
+	if (thread)
+		return READ_ONCE(thread->is_alive);
+	return false;
+}
+
 static void minib_thread_set_error(struct minib_thread *thread,
 				   struct minib_todo *error_todo, u32 cmd,
 				   int errno)
@@ -237,6 +244,7 @@ static void minib_clear_threads(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, &tree, rb) {
 		thread = container_of(node, struct minib_thread, node);
+		WRITE_ONCE(thread->is_alive, false);
 		minib_clear_transactions(thread);
 		minib_put_thread(thread);
 	}
@@ -247,6 +255,7 @@ static void minib_clear_mmap(struct minib_proc *proc)
 	struct xarray old;
 	unsigned long off;
 	struct minib_transaction *entry;
+
 	scoped_guard(mutex, &proc->mmap_mutex)
 	{
 		old = proc->alloc_transactions;
@@ -523,6 +532,7 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	thread->transaction_stack = NULL;
 	mutex_init(&thread->ts_mutex);
 	thread->nr_transactions = 0;
+	thread->is_alive = true;
 	thread->looper = false;
 	thread->parked = false;
 	thread->return_from_looper = false;
@@ -1579,9 +1589,22 @@ out_free_todo:
 out:
 	minib_put_transaction(transaction);
 	minib_put_object_mutex(target);
-	minib_thread_set_error(thread, &thread->return_error,
-			       result ? failed_cmd : MBR_OK, result);
+	if (result)
+		minib_thread_set_error(thread, &thread->return_error,
+				       failed_cmd, result);
 	return 0;
+}
+
+static struct minib_thread *minib_find_next_target(struct minib_transaction *t)
+{
+	struct minib_thread *thread = NULL;
+
+	while (t && (!thread || !minib_thread_is_alive(thread))) {
+		thread = t->from;
+		t = t->from_parent;
+	}
+
+	return thread;
 }
 
 static int minib_write_reply(struct minib_thread *thread, void __user *buf)
@@ -1592,23 +1615,13 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	struct minib_thread *target = NULL;
 	long off = 0;
 	int result = 0, target_result = 0;
+	u32 failed_cmd = MBR_FAILED_REPLY;
 
 	if (copy_from_user(&user_td, buf, sizeof(user_td)))
 		return -EFAULT;
 
 	transaction = minib_thread_pop_receiver_stack(thread);
 	if (!transaction) {
-		result = -EINVAL;
-		goto out;
-	}
-
-	target = transaction->from;
-	if (!target) {
-		result = -EINVAL;
-		goto out;
-	}
-
-	if (!minib_proc_is_alive(target->proc)) {
 		result = -EINVAL;
 		goto out;
 	}
@@ -1620,6 +1633,14 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	}
 	minib_init_cmd_todo(todo, MBR_TRANSACTION_COMPLETE);
 	minib_todos_enqueue(&thread->todos, todo);
+
+	target = transaction->from;
+	if (!target || !minib_thread_is_alive(target)) {
+		target = minib_find_next_target(transaction);
+		target_result = -EINVAL;
+		failed_cmd = MBR_DEAD_REPLY;
+		goto out;
+	}
 
 	reply = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
 	if (!reply) {
@@ -1676,9 +1697,13 @@ out:
 	minib_put_transaction(transaction);
 	minib_put_transaction(reply);
 
-	minib_thread_set_error(thread, &thread->return_error,
-			       result ? MBR_FAILED_REPLY : MBR_OK, result);
-	if (result)
+	if (result) {
+		minib_thread_set_error(thread, &thread->return_error,
+				       failed_cmd, result);
+		return 0;
+	}
+
+	if (target == NULL)
 		return 0;
 
 	if (target_result) {
@@ -1686,7 +1711,7 @@ out:
 		minib_put_transaction(transaction);
 	}
 	minib_thread_set_error(target, &target->reply_error,
-			       target_result ? MBR_FAILED_REPLY : MBR_OK,
+			       target_result ? failed_cmd : MBR_OK,
 			       target_result);
 	if (target != thread)
 		minib_wakeup_thread(target);
@@ -2276,11 +2301,13 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 	if (!thread)
 		return 0;
 
+	WRITE_ONCE(thread->is_alive, false);
 	scoped_guard(mutex, &proc->threads_mutex)
 	{
 		minib_pid_erase(&thread->proc->threads, &thread->node);
 	}
 
+	// TODO clear the thread allocated payloads. Userspace can't do it now.
 	minib_clear_transactions(thread);
 	minib_put_thread(thread); // Put the init +1 refcount.
 	minib_put_thread(thread);
