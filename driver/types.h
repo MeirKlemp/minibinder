@@ -31,6 +31,7 @@
  * * minib_object locks before minib_todos_queue locks
  */
 
+#define MBR_OK _IO(MINIB_READ_MAGIC, 0)
 #define MBR_ACQUIRE_RELEASE _IO(MINIB_READ_MAGIC, 3)
 
 #define MINIB_MAX_THREAD_TRANSACTIONS 64
@@ -71,6 +72,15 @@ struct minib_proc {
 	u32 mmap_size;
 };
 
+struct minib_todo {
+	struct list_head node;
+	u32 cmd;
+	int errno;
+	struct minib_transaction *transaction; // strong reference
+	struct minib_object *obj; // strong reference
+	bool free_on_release;
+};
+
 struct minib_thread {
 	struct minib_pid_node node;
 	struct pid *tid;
@@ -84,6 +94,9 @@ struct minib_thread {
 
 	struct minib_todos_queue todos;
 	struct wait_queue_entry wq;
+
+	struct minib_todo return_error;
+	struct minib_todo reply_error;
 
 	struct mutex ts_mutex;
 	struct minib_transaction *transaction_stack; // strong reference
@@ -106,14 +119,6 @@ struct minib_transaction {
 
 	struct minib_transaction *to_parent; // strong reference
 	struct minib_thread *to; // strong reference
-};
-
-struct minib_todo {
-	struct list_head node;
-	u32 cmd;
-	struct minib_transaction *transaction; // strong reference
-	struct minib_object *obj; // strong reference
-	bool free_on_release;
 };
 
 struct minib_object {
@@ -175,10 +180,19 @@ bool minib_proc_is_alive(struct minib_proc *proc);
 void minib_put_thread(struct minib_thread *thread);
 struct minib_thread *minib_get_thread(struct minib_thread *thread);
 
-void minib_init_todo(struct minib_todo *todo, u32 cmd,
+void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 		     struct minib_transaction *t, struct minib_object *obj,
 		     bool free_on_release);
 void minib_release_todo(struct minib_todo *todo);
+
+#define minib_init_cmd_todo(todo, cmd) \
+	minib_init_todo(todo, cmd, 0, NULL, NULL, true)
+#define minib_init_transaction_todo(todo, cmd, t) \
+	minib_init_todo(todo, cmd, 0, t, NULL, true)
+#define minib_init_object_todo(obj_todo, cmd)                              \
+	minib_init_todo(obj_todo, cmd, 0, NULL,                            \
+			container_of(obj_todo, struct minib_object, todo), \
+			false)
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
 void minib_put_transaction(struct minib_transaction *t);

@@ -99,11 +99,12 @@ struct minib_todo *minib_todos_dequeue_item(struct minib_todos_queue *todos,
 	return NULL;
 }
 
-void minib_init_todo(struct minib_todo *todo, u32 cmd,
+void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 		     struct minib_transaction *t, struct minib_object *obj,
 		     bool free_on_release)
 {
 	todo->cmd = cmd;
+	todo->errno = errno;
 	todo->transaction = minib_get_transaction(t);
 	todo->obj = obj;
 	todo->free_on_release = free_on_release;

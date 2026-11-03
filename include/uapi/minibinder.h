@@ -62,6 +62,7 @@ struct minib_write_read {
 #define MINIB_SET_CTX_MANAGER \
 	_IOWR(MINIB_IOCTL_MAGIC, 2, struct minib_set_ctx_manager)
 #define MINIB_WRITE_READ _IOWR(MINIB_IOCTL_MAGIC, 4, struct minib_write_read)
+#define MINIB_GET_EXTENDED_ERROR _IOR(MINIB_IOCTL_MAGIC, 5, __s32)
 
 struct minib_transaction_data {
 	struct minib_object_ref target;
@@ -79,9 +80,6 @@ struct minib_transaction_data {
 struct minib_free_buffer {
 	__aligned_u64 buffer;
 };
-
-#define MINIB_TRANSACTION_MAX_SIZE (1UL << 20)
-#define MINIB_TRANSACTION_MAX_OFFSETS 1024
 
 #define MINIB_WRITE_MAGIC 'w'
 #define MINIB_READ_MAGIC 'r'
@@ -102,5 +100,7 @@ struct minib_free_buffer {
 #define MBR_REPLY _IOR(MINIB_READ_MAGIC, 2, struct minib_transaction_data)
 #define MBR_ACQUIRE _IOR(MINIB_READ_MAGIC, 3, struct minib_object_ref)
 #define MBR_RELEASE _IOR(MINIB_READ_MAGIC, 4, struct minib_object_ref)
+#define MBR_FAILED_REPLY _IO(MINIB_READ_MAGIC, 5)
+#define MBR_DEAD_REPLY _IO(MINIB_READ_MAGIC, 6)
 
 #endif
