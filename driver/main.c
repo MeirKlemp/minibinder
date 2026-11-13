@@ -538,7 +538,7 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	minib_pid_node_init(&thread->node, pid_nr(tid));
 	minib_todos_init(&thread->todos);
 	thread->transaction_stack = NULL;
-	mutex_init(&thread->ts_mutex);
+	spin_lock_init(&thread->ts_lock);
 	thread->nr_transactions = 0;
 	thread->is_alive = true;
 	thread->looper = false;
@@ -566,7 +566,7 @@ static void __minib_thread_push_stack(struct minib_thread *thread,
 
 	WARN_ON_ONCE(thread != t->from && thread != t->to);
 
-	guard(mutex)(&thread->ts_mutex);
+	guard(spinlock)(&thread->ts_lock);
 	parent = thread->transaction_stack;
 	if (to)
 		t->to_parent = parent;
@@ -594,7 +594,7 @@ __minib_thread_pop_stack(struct minib_thread *thread, bool to)
 {
 	struct minib_transaction *t = NULL, *parent = NULL;
 
-	guard(mutex)(&thread->ts_mutex);
+	guard(spinlock)(&thread->ts_lock);
 	if (thread->nr_transactions == 0)
 		return NULL;
 	t = thread->transaction_stack;
@@ -602,8 +602,16 @@ __minib_thread_pop_stack(struct minib_thread *thread, bool to)
 		return NULL;
 	if (!to && t->from != thread)
 		return NULL;
-	parent = to ? t->to_parent : t->from_parent;
+
+	if (to) {
+		parent = t->to_parent;
+		t->to_parent = NULL;
+	} else {
+		parent = t->from_parent;
+		t->from_parent = NULL;
+	}
 	thread->transaction_stack = parent;
+
 	WRITE_ONCE(thread->nr_transactions, thread->nr_transactions - 1);
 	WRITE_ONCE(thread->waiting_for_reply,
 		   parent && (parent == t || parent->to != thread));
@@ -1477,6 +1485,40 @@ minib_find_transaction_target(struct minib_thread *thread,
 	return target;
 }
 
+static struct minib_thread *
+minib_find_target_thread(struct minib_thread *thread,
+			 struct minib_object *target,
+			 struct minib_transaction *t)
+{
+	struct minib_transaction *fp = NULL;
+	struct minib_thread *sender = NULL;
+
+	if (target->proc == thread->proc)
+		return minib_get_thread(thread);
+
+	scoped_guard(spinlock, &t->from->ts_lock)
+	{
+		fp = minib_get_transaction(t->from_parent);
+	}
+	t = fp;
+	while (t) {
+		sender = t->from;
+		if (target->proc == sender->proc) {
+			minib_get_thread(sender);
+			minib_put_transaction(t);
+			return sender;
+		}
+
+		scoped_guard(spinlock, &t->from->ts_lock)
+		{
+			fp = minib_get_transaction(t->from_parent);
+		}
+		minib_put_transaction(t);
+		t = fp;
+	}
+	return NULL;
+}
+
 static int minib_queue_transaction(struct minib_thread *thread,
 				   struct minib_object *target,
 				   const struct minib_transaction_data *user_td)
@@ -1485,6 +1527,7 @@ static int minib_queue_transaction(struct minib_thread *thread,
 	struct minib_transaction *t = NULL;
 	struct minib_transaction_data *td = NULL;
 	struct minib_todos_queue *target_todos = NULL;
+	struct minib_thread *target_thread = NULL;
 	long off = 0;
 	int err = 0;
 
@@ -1539,14 +1582,20 @@ static int minib_queue_transaction(struct minib_thread *thread,
 	minib_todos_enqueue(&thread->todos, complete);
 	minib_thread_push_sender_stack(thread, t);
 
-	target_todos = target->proc == thread->proc ? &thread->todos :
-						      &target->proc->todos;
+	target_thread = minib_find_target_thread(thread, target, t);
+	target_todos = target_thread ? &target_thread->todos :
+				       &target->proc->todos;
 	err = minib_todos_enqueue(target_todos, transaction_todo);
 	if (err)
 		goto out_undo_push;
 
-	if (target_todos != &thread->todos)
+	if (!target_thread)
 		minib_wakeup_looper(target->proc);
+	else {
+		if (thread != target_thread)
+			minib_wakeup_thread(target_thread);
+	}
+	minib_put_thread(target_thread);
 	minib_put_transaction(t);
 	return 0;
 
@@ -1560,6 +1609,7 @@ out_free_alloc:
 out_free_todos:
 	minib_release_todo(complete);
 	minib_release_todo(transaction_todo);
+	minib_put_thread(target_thread);
 	minib_put_transaction(t);
 	return err;
 }

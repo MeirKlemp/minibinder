@@ -175,7 +175,7 @@ static void minib_print_stack(struct seq_file *s, struct minib_thread *thread,
 	struct minib_transaction *t;
 	u32 i = 0;
 
-	guard(mutex)(&thread->ts_mutex);
+	guard(spinlock)(&thread->ts_lock);
 
 	seq_indent(s, indent);
 	seq_printf(s, "stack (%u):\n", thread->nr_transactions);

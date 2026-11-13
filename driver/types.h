@@ -99,7 +99,7 @@ struct minib_thread {
 	struct minib_todo return_error;
 	struct minib_todo reply_error;
 
-	struct mutex ts_mutex;
+	spinlock_t ts_lock;
 	struct minib_transaction *transaction_stack; // strong reference
 	u32 nr_transactions;
 	bool waiting_for_reply;
