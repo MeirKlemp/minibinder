@@ -19,6 +19,7 @@
 #include <linux/list.h>
 #include <linux/uaccess.h>
 #include <linux/limits.h>
+#include <linux/overflow.h>
 
 #include <uapi/minibinder.h>
 #include <uapi/minibinder_flags.h>
@@ -31,16 +32,13 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
+static void minib_release_todos(struct minib_todos_queue *todos);
+static void minib_thread_clear_stack(struct minib_thread *thread);
+static bool minib_waiting_for_reply(struct minib_thread *thread);
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
-static void minib_transaction_put_refs_range(struct minib_proc *target,
-					     struct minib_transaction *t,
-					     u32 start, u32 end);
-static inline void minib_transaction_put_refs(struct minib_proc *target,
-					      struct minib_transaction *t)
-{
-	minib_transaction_put_refs_range(target, t, 0, t->data.nr_offsets);
-}
+static void minib_transaction_put_refs(struct minib_proc *target,
+				       struct minib_transaction *t);
 static int minib_object_local_ref_inc(struct minib_object *obj,
 				      struct minib_todos_queue *todos);
 static int minib_object_self_ref_inc(struct minib_object *obj,
@@ -75,7 +73,6 @@ static void minib_release_thread(struct kref *ref)
 	struct minib_thread *thread =
 		container_of(ref, struct minib_thread, refcount);
 
-	minib_todos_clear(&thread->todos);
 	minib_put_proc(thread->proc);
 	put_pid(thread->tid);
 
@@ -95,6 +92,48 @@ struct minib_thread *minib_get_thread(struct minib_thread *thread)
 	return thread;
 }
 
+bool minib_thread_is_alive(struct minib_thread *thread)
+{
+	if (thread)
+		return READ_ONCE(thread->is_alive);
+	return false;
+}
+
+static int __minib_thread_set_error(struct minib_thread *thread,
+				    struct minib_todo *error_todo, u32 cmd,
+				    int errno)
+{
+	WARN_ON_ONCE(error_todo != &thread->return_error &&
+		     error_todo != &thread->reply_error);
+	minib_todos_dequeue_item(&thread->todos, error_todo);
+	minib_init_todo(error_todo, cmd, errno, NULL, NULL, false);
+	if (cmd != MBR_OK) {
+		return minib_todos_enqueue(&thread->todos, error_todo);
+	}
+	return 0;
+}
+
+static int minib_thread_set_error(struct minib_thread *thread,
+				  struct minib_todo *error_todo, int errno)
+{
+	u32 err_cmd;
+
+	if (!errno)
+		err_cmd = MBR_OK;
+	else if (errno == -ESRCH)
+		err_cmd = MBR_DEAD_REPLY;
+	else
+		err_cmd = MBR_FAILED_REPLY;
+
+	return __minib_thread_set_error(thread, error_todo, err_cmd, errno);
+}
+
+static inline int minib_thread_clear_error(struct minib_thread *thread,
+					   struct minib_todo *error_todo)
+{
+	return minib_thread_set_error(thread, error_todo, 0);
+}
+
 static int minib_wakeup_func(struct wait_queue_entry *wq, unsigned int mode,
 			     int sync, void *key)
 {
@@ -106,11 +145,26 @@ static int minib_wakeup_func(struct wait_queue_entry *wq, unsigned int mode,
 		goto wakeup;
 	if (waiter == filter->thread_to_wakeup)
 		goto wakeup;
-	if (filter->wakeup_loopers && waiter->looper)
+	if (filter->wakeup_loopers && waiter->looper &&
+	    !minib_waiting_for_reply(waiter))
 		goto wakeup;
 	return 0; // Don't wake up.
 wakeup:
 	return autoremove_wake_function(wq, mode, sync, key);
+}
+
+bool minib_has_work(struct minib_thread *thread)
+{
+	if (!minib_proc_is_alive(thread->proc))
+		return true;
+	if (READ_ONCE(thread->todos.items) > 0)
+		return true;
+	if (READ_ONCE(thread->return_from_looper))
+		return true;
+	if (minib_waiting_for_reply(thread))
+		return false;
+	return READ_ONCE(thread->looper) &&
+	       READ_ONCE(thread->proc->todos.items) > 0;
 }
 
 static int minib_wait_for_work(struct minib_thread *thread)
@@ -183,31 +237,6 @@ struct minib_handle *minib_get_handle(struct minib_handle *h)
 	return h;
 }
 
-static void minib_clear_transactions(struct minib_thread *thread)
-{
-	struct minib_transaction *t, *next;
-
-	scoped_guard(mutex, &thread->ts_mutex)
-	{
-		t = thread->transaction_stack;
-		thread->transaction_stack = NULL;
-	}
-
-	for (; t; t = next) {
-		// if to == from, then to_parent = t and from_parent
-		// is the previous transaction. So, it's necessary to
-		// put t twice.
-		if (t->to == t->from) {
-			next = t->from_parent;
-			minib_put_transaction(t);
-		} else if (t->to == thread)
-			next = t->to_parent;
-		else
-			next = t->from_parent;
-		minib_put_transaction(t);
-	}
-}
-
 static void minib_clear_threads(struct minib_proc *proc)
 {
 	struct rb_root tree;
@@ -222,7 +251,9 @@ static void minib_clear_threads(struct minib_proc *proc)
 
 	rbtree_postorder_for_each_entry_safe(node, tmp, &tree, rb) {
 		thread = container_of(node, struct minib_thread, node);
-		minib_clear_transactions(thread);
+		WRITE_ONCE(thread->is_alive, false);
+		minib_release_todos(&thread->todos);
+		minib_thread_clear_stack(thread);
 		minib_put_thread(thread);
 	}
 }
@@ -232,6 +263,7 @@ static void minib_clear_mmap(struct minib_proc *proc)
 	struct xarray old;
 	unsigned long off;
 	struct minib_transaction *entry;
+
 	scoped_guard(mutex, &proc->mmap_mutex)
 	{
 		old = proc->alloc_transactions;
@@ -508,9 +540,13 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	thread->transaction_stack = NULL;
 	mutex_init(&thread->ts_mutex);
 	thread->nr_transactions = 0;
+	thread->is_alive = true;
 	thread->looper = false;
 	thread->parked = false;
 	thread->return_from_looper = false;
+	thread->waiting_for_reply = false;
+	minib_init_todo(&thread->return_error, MBR_OK, 0, NULL, NULL, false);
+	minib_init_todo(&thread->reply_error, MBR_OK, 0, NULL, NULL, false);
 
 	scoped_guard(mutex, &proc->threads_mutex)
 	{
@@ -528,16 +564,17 @@ static void __minib_thread_push_stack(struct minib_thread *thread,
 {
 	struct minib_transaction *parent = NULL;
 
-	if (!thread || !t)
-		return;
+	WARN_ON_ONCE(thread != t->from && thread != t->to);
+
 	guard(mutex)(&thread->ts_mutex);
-	parent = minib_get_transaction(thread->transaction_stack);
+	parent = thread->transaction_stack;
 	if (to)
 		t->to_parent = parent;
 	else
 		t->from_parent = parent;
 	thread->transaction_stack = minib_get_transaction(t);
-	thread->nr_transactions++;
+	WRITE_ONCE(thread->nr_transactions, thread->nr_transactions + 1);
+	WRITE_ONCE(thread->waiting_for_reply, t->to != thread);
 }
 
 static inline void minib_thread_push_sender_stack(struct minib_thread *thread,
@@ -557,22 +594,19 @@ __minib_thread_pop_stack(struct minib_thread *thread, bool to)
 {
 	struct minib_transaction *t = NULL, *parent = NULL;
 
-	if (!thread)
+	guard(mutex)(&thread->ts_mutex);
+	if (thread->nr_transactions == 0)
 		return NULL;
-	scoped_guard(mutex, &thread->ts_mutex)
-	{
-		if (thread->nr_transactions == 0)
-			return NULL;
-		t = thread->transaction_stack;
-		if (to && t->to != thread)
-			return NULL;
-		if (!to && t->from != thread)
-			return NULL;
-		parent = to ? t->to_parent : t->from_parent;
-		thread->transaction_stack = parent;
-		thread->nr_transactions--;
-	}
-	minib_put_transaction(parent);
+	t = thread->transaction_stack;
+	if (to && t->to != thread)
+		return NULL;
+	if (!to && t->from != thread)
+		return NULL;
+	parent = to ? t->to_parent : t->from_parent;
+	thread->transaction_stack = parent;
+	WRITE_ONCE(thread->nr_transactions, thread->nr_transactions - 1);
+	WRITE_ONCE(thread->waiting_for_reply,
+		   parent && (parent == t || parent->to != thread));
 	return t;
 }
 
@@ -630,28 +664,15 @@ struct minib_transaction *minib_get_transaction(struct minib_transaction *t)
 	return t;
 }
 
-static bool minib_waiting_for_reply(struct minib_thread *t)
+static inline bool minib_waiting_for_reply(struct minib_thread *thread)
 {
-	struct minib_transaction *stack = NULL;
-
-	if (!t)
-		return false;
-
-	guard(mutex)(&t->ts_mutex);
-	stack = t->transaction_stack;
-	if (!stack)
-		return false;
-
-	return t == stack->from;
+	return READ_ONCE(thread->waiting_for_reply);
 }
 
-static bool minib_can_push_stack(struct minib_thread *t)
+static inline bool minib_can_push_stack(struct minib_thread *thread)
 {
-	if (!t)
-		return false;
-
-	guard(mutex)(&t->ts_mutex);
-	return t->nr_transactions <= MINIB_MAX_THREAD_TRANSACTIONS;
+	return READ_ONCE(thread->nr_transactions) <
+	       MINIB_MAX_THREAD_TRANSACTIONS;
 }
 
 static void minib_release_object_mutex(struct kref *ref)
@@ -821,8 +842,7 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 			minib_get_object(obj);
 
 		obj->todos = todos;
-		minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL, obj,
-				false);
+		minib_init_object_todo(&obj->todo, MBR_ACQUIRE_RELEASE);
 		if (minib_todos_enqueue(obj->todos, &obj->todo)) {
 			obj->todos = NULL;
 			release_obj = obj;
@@ -1157,10 +1177,15 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 {
 	struct minib_transaction_data *td = &t->data;
 	void __user *buffer = NULL, __user *offsets = NULL;
-	u32 buffer_size = td->size,
-	    offsets_size = td->nr_offsets * MINIB_SIZEOF_OFFSET;
+	u32 buffer_size = td->size, offsets_size = 0, payload_size = 0;
 	long off = 0;
 	int result = 0;
+
+	if (check_mul_overflow(td->nr_offsets, MINIB_SIZEOF_OFFSET,
+			       &offsets_size))
+		return -ERANGE;
+	if (check_add_overflow(buffer_size, offsets_size, &payload_size))
+		return -ERANGE;
 
 	buffer = u64_to_user_ptr(td->buffer);
 	if (!access_ok(untagged_addr(buffer), buffer_size))
@@ -1169,7 +1194,7 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 	if (!access_ok(untagged_addr(offsets), offsets_size))
 		return -EFAULT;
 
-	off = minib_alloc_payload(proc, buffer_size + offsets_size, t);
+	off = minib_alloc_payload(proc, payload_size, t);
 	if (off < 0)
 		return off;
 
@@ -1305,18 +1330,16 @@ out_put:
 	return result;
 }
 
-// Puts the handles and the objects' local refs on the transaction's payload
-// in range [start, end).
-static void minib_transaction_put_refs_range(struct minib_proc *target,
-					     struct minib_transaction *t,
-					     u32 start, u32 end)
+// Puts the handles and the objects' local refs on the transaction's payload.
+static void minib_transaction_put_refs(struct minib_proc *target,
+				       struct minib_transaction *t)
 {
 	struct minib_handle *handle;
 	struct minib_object *obj;
 	struct minib_object_ref *obj_ref;
-	u32 i;
+	u32 i = 0, end = t->data.nr_offsets;
 
-	for (i = start; i < end; i++) {
+	for (i = 0; i < end; i++) {
 		obj_ref = minib_get_transaction_object_ref(target, &t->data, i);
 		if (!obj_ref)
 			continue;
@@ -1381,7 +1404,8 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	return 0;
 
 out_undo:
-	minib_transaction_put_refs_range(target, t, 0, i);
+	// When minib_free_alloc is called, release exactly [0, i).
+	td->nr_offsets = i;
 	return result;
 }
 
@@ -1414,80 +1438,24 @@ static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 	return 0;
 }
 
-static int minib_write_transaction(struct minib_thread *thread,
-				   void __user *buf)
+static struct minib_object *
+minib_find_transaction_target(struct minib_thread *thread,
+			      const struct minib_object_ref *target_ref)
 {
-	struct minib_todo *todo = NULL, *target_todo = NULL;
-	struct minib_transaction *transaction = NULL;
-	struct minib_transaction_data *td = NULL;
 	struct minib_proc *proc = thread->proc;
-	struct minib_todos_queue *target_todos = NULL;
 	struct minib_object *target = NULL;
 	struct minib_handle *handle = NULL;
-	long off = 0;
-	int result = 0;
 
-	if (minib_waiting_for_reply(thread)) {
-		// TODO: push a todo of an MBR_ERROR with a status of
-		// concurrent transaction error.
-		result = -EBUSY;
-		goto out;
-	}
-
-	if (!minib_can_push_stack(thread)) {
-		result = -ENOSPC;
-		goto out;
-	}
-
-	transaction =
-		kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
-	if (!transaction) {
-		result = -ENOMEM;
-		goto out;
-	}
-	minib_init_transaction(transaction, thread, NULL);
-
-	todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
-	if (!todo) {
-		result = -ENOMEM;
-		goto out;
-	}
-	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL, NULL, true);
-
-	target_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
-	if (!target_todo) {
-		result = -ENOMEM;
-		goto out_free_todo;
-	}
-	minib_init_todo(target_todo, MBR_TRANSACTION, transaction, NULL, true);
-
-	td = &transaction->data;
-	if (copy_from_user(td, buf, sizeof(*td))) {
-		result = -EFAULT;
-		goto out_free_todo;
-	}
-
-	if (td->size > MINIB_TRANSACTION_MAX_SIZE) {
-		result = -EINVAL;
-		goto out_free_todo;
-	}
-
-	if (td->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
-		result = -EINVAL;
-		goto out_free_todo;
-	}
-
-	switch (td->target.type) {
+	switch (target_ref->type) {
 	case MINIB_HANDLE: {
-		if (td->target.ref == 0)
+		if (target_ref->ref == 0)
 			target = minib_ctx_manager_get();
 		else {
 			scoped_guard(mutex, &proc->handles_mutex)
 			{
 				handle = minib_find_handle(&proc->handles_by_nr,
-							   td->target.ref);
-				if (handle &&
-				    minib_object_is_alive(handle->ref))
+							   target_ref->ref);
+				if (handle)
 					target = minib_get_object(handle->ref);
 			}
 		}
@@ -1497,9 +1465,8 @@ static int minib_write_transaction(struct minib_thread *thread,
 		scoped_guard(mutex, &proc->objects_mutex)
 		{
 			target = minib_find_object(&proc->objects,
-						   td->target.ref);
+						   target_ref->ref);
 			minib_get_object(target);
-			target_todos = &thread->todos;
 		}
 		break;
 	}
@@ -1507,10 +1474,41 @@ static int minib_write_transaction(struct minib_thread *thread,
 		break;
 	}
 
-	if (!target) {
-		result = -EINVAL;
-		goto out_free_todo;
+	return target;
+}
+
+static int minib_queue_transaction(struct minib_thread *thread,
+				   struct minib_object *target,
+				   const struct minib_transaction_data *user_td)
+{
+	struct minib_todo *complete = NULL, *transaction_todo = NULL;
+	struct minib_transaction *t = NULL;
+	struct minib_transaction_data *td = NULL;
+	struct minib_todos_queue *target_todos = NULL;
+	long off = 0;
+	int err = 0;
+
+	t = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
+	if (!t)
+		return -ENOMEM;
+	minib_init_transaction(t, thread, NULL);
+	memcpy(&t->data, user_td, sizeof(t->data));
+	td = &t->data;
+
+	complete = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
+	if (!complete) {
+		err = -ENOMEM;
+		goto out_free_todos;
 	}
+	minib_init_cmd_todo(complete, MBR_TRANSACTION_COMPLETE);
+
+	transaction_todo =
+		kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
+	if (!transaction_todo) {
+		err = -ENOMEM;
+		goto out_free_todos;
+	}
+	minib_init_transaction_todo(transaction_todo, MBR_TRANSACTION, t);
 
 	td->target.ref = (__u64)(uintptr_t)target->ptr;
 	td->target.type = MINIB_PTR;
@@ -1521,115 +1519,150 @@ static int minib_write_transaction(struct minib_thread *thread,
 		td->offsets = 0;
 		td->nr_offsets = 0;
 	} else {
-		off = minib_copy_transaction_payload(target->proc, transaction);
+		off = minib_copy_transaction_payload(target->proc, t);
 		if (off < 0) {
-			result = off;
-			goto out_free_todo;
+			err = off;
+			goto out_free_todos;
 		}
 
 		td->buffer = off;
 		td->offsets = off + td->size;
 
-		result = minib_translate_transaction(thread, target->proc,
-						     transaction);
-		if (result)
+		err = minib_translate_transaction(thread, target->proc, t);
+		if (err)
 			goto out_free_alloc;
 	}
 
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
-	minib_todos_enqueue(&thread->todos, todo);
-	minib_thread_push_sender_stack(thread, transaction);
+	minib_todos_enqueue(&thread->todos, complete);
+	minib_thread_push_sender_stack(thread, t);
 
-	if (!target_todos)
-		target_todos = &target->proc->todos;
-	result = minib_todos_enqueue(target_todos, target_todo);
-	if (result)
-		goto out_undo_todo_and_stack;
+	target_todos = target->proc == thread->proc ? &thread->todos :
+						      &target->proc->todos;
+	err = minib_todos_enqueue(target_todos, transaction_todo);
+	if (err)
+		goto out_undo_push;
 
-	if (target_todos == &target->proc->todos)
+	if (target_todos != &thread->todos)
 		minib_wakeup_looper(target->proc);
-	goto out;
+	minib_put_transaction(t);
+	return 0;
 
-out_undo_todo_and_stack:
-	minib_todos_dequeue_item(&thread->todos, todo);
+out_undo_push:
+	minib_todos_dequeue_item(&thread->todos, complete);
 	minib_thread_pop_sender_stack(thread);
-	minib_put_transaction(transaction);
+	minib_put_transaction(t);
 out_free_alloc:
 	if (td->size)
 		minib_free_alloc(target->proc, off, NULL);
-out_free_todo:
-	minib_release_todo(todo);
-	minib_release_todo(target_todo);
-out:
-	minib_put_transaction(transaction);
-	minib_put_object_mutex(target);
-	return result;
+out_free_todos:
+	minib_release_todo(complete);
+	minib_release_todo(transaction_todo);
+	minib_put_transaction(t);
+	return err;
 }
 
-static int minib_write_reply(struct minib_thread *thread, void __user *buf)
+static int minib_write_transaction(struct minib_thread *thread,
+				   void __user *buf)
 {
-	struct minib_todo *todo = NULL, *target_todo = NULL;
-	struct minib_transaction *transaction = NULL, *reply = NULL;
-	struct minib_transaction_data *td = NULL;
-	struct minib_thread *target = NULL;
-	long off = 0;
-	int result = 0;
+	struct minib_transaction_data user_td;
+	struct minib_object *target = NULL;
+	int err = 0;
 
-	transaction = minib_thread_pop_receiver_stack(thread);
-	if (!transaction)
-		return -EINVAL;
+	if (copy_from_user(&user_td, buf, sizeof(user_td)))
+		return -EFAULT;
 
-	// TODO reply to target MBR_REPLY_FAILED on failure.
+	if (minib_waiting_for_reply(thread)) {
+		err = -EPROTO;
+		goto out_err;
+	}
 
-	target = transaction->from;
+	// From now on, the reply_error is for the new transaction.
+	minib_thread_clear_error(thread, &thread->reply_error);
+
+	if (!minib_can_push_stack(thread)) {
+		err = -ENOSPC;
+		goto out_err;
+	}
+
+	target = minib_find_transaction_target(thread, &user_td.target);
 	if (!target) {
-		result = -EINVAL;
-		goto out;
+		err = -EINVAL;
+		goto out_err;
 	}
 
-	if (!minib_proc_is_alive(target->proc)) {
-		result = -EINVAL;
-		goto out;
+	if (!minib_object_is_alive(target)) {
+		err = -ESRCH;
+		goto out_err;
 	}
+
+	err = minib_queue_transaction(thread, target, &user_td);
+	if (err)
+		goto out_err;
+
+	minib_put_object_mutex(target);
+	return 0;
+
+out_err:
+	minib_put_object_mutex(target);
+	minib_thread_set_error(thread, &thread->return_error, err);
+	return 0;
+}
+
+// Transaction t must be already popped out of receiver stack.
+static void minib_send_failed_reply(struct minib_transaction *t, int errno)
+{
+	struct minib_transaction *next = NULL;
+	struct minib_thread *sender = NULL;
+
+	while (t) {
+		sender = t->from;
+
+		next = minib_thread_pop_sender_stack(sender);
+		WARN_ON_ONCE(next != t);
+		minib_put_transaction(next);
+
+		if (minib_thread_is_alive(sender) &&
+		    !minib_thread_set_error(sender, &sender->reply_error,
+					    errno)) {
+			minib_wakeup_thread(sender);
+			minib_put_transaction(t);
+			return;
+		}
+
+		// Sender is dead, so whoever called it gets the error.
+		next = minib_thread_pop_receiver_stack(sender);
+		minib_put_transaction(t);
+		t = next;
+		errno = -ESRCH;
+	}
+}
+
+static int minib_queue_reply(struct minib_thread *thread,
+			     struct minib_thread *target,
+			     const struct minib_transaction_data *user_td)
+{
+	struct minib_todo *reply_todo = NULL;
+	struct minib_transaction *reply = NULL;
+	struct minib_transaction_data *td = NULL;
+	long off = 0;
+	int err = 0;
 
 	reply = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
-	if (!reply) {
-		result = -ENOMEM;
-		goto out;
-	}
+	if (!reply)
+		return -ENOMEM;
 	minib_init_transaction(reply, thread, target);
-
-	todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
-	if (!todo) {
-		result = -ENOMEM;
-		goto out;
-	}
-	minib_init_todo(todo, MBR_TRANSACTION_COMPLETE, NULL, NULL, true);
-
-	target_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
-	if (!target_todo) {
-		result = -ENOMEM;
-		goto out;
-	}
-	minib_init_todo(target_todo, MBR_REPLY, reply, NULL, true);
-
+	memcpy(&reply->data, user_td, sizeof(reply->data));
 	td = &reply->data;
-	if (copy_from_user(td, buf, sizeof(*td))) {
-		result = -EFAULT;
-		goto out_free_todo;
-	}
 
-	if (td->size > MINIB_TRANSACTION_MAX_SIZE) {
-		result = -EINVAL;
-		goto out_free_todo;
+	reply_todo = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
+	if (!reply_todo) {
+		err = -ENOMEM;
+		goto out;
 	}
-
-	if (td->nr_offsets > MINIB_TRANSACTION_MAX_OFFSETS) {
-		result = -EINVAL;
-		goto out_free_todo;
-	}
+	minib_init_transaction_todo(reply_todo, MBR_REPLY, reply);
 
 	if (td->size == 0) {
 		td->buffer = 0;
@@ -1638,16 +1671,15 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	} else {
 		off = minib_copy_transaction_payload(target->proc, reply);
 		if (off < 0) {
-			result = off;
+			err = off;
 			goto out_free_todo;
 		}
 
 		td->buffer = off;
 		td->offsets = off + td->size;
 
-		result = minib_translate_transaction(thread, target->proc,
-						     reply);
-		if (result)
+		err = minib_translate_transaction(thread, target->proc, reply);
+		if (err)
 			goto out_free_alloc;
 	}
 
@@ -1655,28 +1687,134 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
-	minib_todos_enqueue(&thread->todos, todo);
-
-	result = minib_todos_enqueue(&target->todos, target_todo);
-	if (result)
-		goto out_undo_todo;
+	err = minib_todos_enqueue(&target->todos, reply_todo);
+	if (err)
+		goto out_free_alloc;
 
 	if (target != thread)
 		minib_wakeup_thread(target);
 	goto out;
 
-out_undo_todo:
-	minib_todos_dequeue_item(&thread->todos, todo);
 out_free_alloc:
 	if (td->size)
 		minib_free_alloc(target->proc, off, NULL);
 out_free_todo:
-	minib_release_todo(todo);
-	minib_release_todo(target_todo);
+	minib_release_todo(reply_todo);
 out:
-	minib_put_transaction(transaction);
 	minib_put_transaction(reply);
-	return result;
+	return err;
+}
+
+static int minib_write_reply(struct minib_thread *thread, void __user *buf)
+{
+	struct minib_todo *complete = NULL;
+	struct minib_transaction *t = NULL;
+	struct minib_transaction_data user_td;
+	struct minib_thread *target = NULL;
+	int err = 0;
+
+	if (copy_from_user(&user_td, buf, sizeof(user_td)))
+		return -EFAULT;
+
+	complete = kmem_cache_zalloc(minib_context.todos_cache, GFP_KERNEL);
+	if (!complete) {
+		err = -ENOMEM;
+		goto out_err_replier;
+	}
+	minib_init_cmd_todo(complete, MBR_TRANSACTION_COMPLETE);
+
+	t = minib_thread_pop_receiver_stack(thread);
+	if (!t) {
+		err = -EINVAL;
+		goto out_err_replier;
+	}
+
+	minib_todos_enqueue(&thread->todos, complete);
+
+	target = t->from;
+	if (!target || !minib_thread_is_alive(target)) {
+		minib_send_failed_reply(t, -ESRCH);
+		return 0;
+	}
+
+	err = minib_queue_reply(thread, target, &user_td);
+	if (err) {
+		minib_send_failed_reply(t, err);
+		return 0;
+	}
+
+	minib_put_transaction(t);
+	return 0;
+
+out_err_replier:
+	minib_release_todo(complete);
+	minib_thread_set_error(thread, &thread->return_error, err);
+	return 0;
+}
+
+static void minib_release_todo_with_transaction(struct minib_todo *todo)
+{
+	if (todo->cmd == MBR_TRANSACTION) {
+		minib_send_failed_reply(todo->transaction, -ESRCH);
+		todo->transaction = NULL;
+	}
+
+	minib_release_todo(todo);
+}
+
+static void minib_release_todo_with_object(struct minib_todo *todo,
+					   struct minib_todos_queue *todos)
+{
+	struct minib_proc *obj_proc = todo->obj->proc;
+	struct minib_object *release_obj = NULL;
+
+	scoped_guard(spinlock, &todo->obj->acquire_lock)
+	{
+		if (todos != todo->obj->todos)
+			goto release;
+
+		if (&obj_proc->todos != todo->obj->todos) {
+			// Move todo to proc todos instead of releasing it.
+			if (!minib_todos_enqueue(&obj_proc->todos, todo)) {
+				todo->obj->todos = &obj_proc->todos;
+				minib_wakeup_looper(obj_proc);
+				return;
+			}
+		}
+
+		todo->obj->todos = NULL;
+		release_obj = todo->obj;
+	}
+
+release:
+	minib_release_todo(todo);
+	minib_put_object_mutex(release_obj);
+}
+
+static void minib_release_todos(struct minib_todos_queue *todos)
+{
+	struct minib_todo *todo = NULL;
+
+	minib_todos_set_dead(todos);
+	todo = minib_todos_dequeue(todos);
+	while (todo) {
+		if (todo->transaction)
+			minib_release_todo_with_transaction(todo);
+		else if (todo->obj)
+			minib_release_todo_with_object(todo, todos);
+		else
+			minib_release_todo(todo);
+
+		todo = minib_todos_dequeue(todos);
+	}
+}
+
+static void minib_thread_clear_stack(struct minib_thread *thread)
+{
+	struct minib_transaction *t = minib_thread_pop_receiver_stack(thread);
+
+	if (t)
+		minib_send_failed_reply(t, -ESRCH);
 }
 
 static void minib_enter_looper(struct minib_thread *thread)
@@ -1805,8 +1943,7 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 			  !obj->shared_ref_nr;
 		if (release && !obj->todos) {
 			minib_get_object(obj);
-			minib_init_todo(&obj->todo, MBR_ACQUIRE_RELEASE, NULL,
-					obj, false);
+			minib_init_object_todo(&obj->todo, MBR_ACQUIRE_RELEASE);
 			obj->todos = &thread->todos;
 			if (minib_todos_enqueue(obj->todos, &obj->todo)) {
 				obj->todos = NULL;
@@ -1822,26 +1959,34 @@ static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
 
 static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
 {
-	u32 cmd, cmd_size, wsize;
-	void __user *wbuf = NULL;
+	u32 cmd, cmd_size;
+	void __user *ptr = NULL, __user *end = NULL;
 	int result = 0;
 
-	wsize = wr->write_size;
+	ptr = u64_to_user_ptr(wr->write_buffer) + wr->write_consumed;
+	end = u64_to_user_ptr(wr->write_buffer) + wr->write_size;
 
-	while (wr->write_consumed + sizeof(cmd) <= wsize) {
-		wbuf = u64_to_user_ptr(wr->write_buffer) + wr->write_consumed;
-		if (copy_from_user(&cmd, wbuf, sizeof(cmd)))
+	if (!list_empty(&thread->return_error.node)) {
+		// Unread error: refuse to write.
+		return 0;
+	}
+	minib_thread_clear_error(thread, &thread->return_error);
+
+	while (ptr + sizeof(cmd) <= end && thread->return_error.cmd == MBR_OK) {
+		if (copy_from_user(&cmd, ptr, sizeof(cmd)))
 			return -EFAULT;
 		if (_IOC_TYPE(cmd) != MINIB_WRITE_MAGIC)
 			return -ENOTTY;
+
+		ptr += sizeof(cmd);
 		cmd_size = _IOC_SIZE(cmd);
-		if (wr->write_consumed + sizeof(cmd) + cmd_size > wsize)
+
+		if (ptr + cmd_size > end)
 			return -EINVAL;
 
 		switch (cmd) {
 		case MBC_TRANSACTION: {
-			result = minib_write_transaction(thread,
-							 wbuf + sizeof(cmd));
+			result = minib_write_transaction(thread, ptr);
 			break;
 		}
 		case MBC_ENTER_LOOPER: {
@@ -1860,25 +2005,23 @@ static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
 			break;
 		}
 		case MBC_FREE_BUFFER: {
-			result = minib_free_buffer(thread, wbuf + sizeof(cmd));
+			result = minib_free_buffer(thread, ptr);
 			break;
 		}
 		case MBC_REPLY: {
-			result = minib_write_reply(thread, wbuf + sizeof(cmd));
+			result = minib_write_reply(thread, ptr);
 			break;
 		}
 		case MBC_ACQUIRE: {
-			result = minib_acquire_release(
-				thread, wbuf + sizeof(cmd), true);
+			result = minib_acquire_release(thread, ptr, true);
 			break;
 		}
 		case MBC_ACQUIRE_DONE: {
-			result = minib_acquire_done(thread, wbuf + sizeof(cmd));
+			result = minib_acquire_done(thread, ptr);
 			break;
 		}
 		case MBC_RELEASE: {
-			result = minib_acquire_release(
-				thread, wbuf + sizeof(cmd), false);
+			result = minib_acquire_release(thread, ptr, false);
 			break;
 		}
 		default:
@@ -1887,23 +2030,10 @@ static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
 
 		if (result)
 			return result;
+		ptr += cmd_size;
 		wr->write_consumed += sizeof(cmd) + cmd_size;
 	}
-	if (wr->write_consumed != wsize)
-		return -EINVAL;
 	return 0;
-}
-
-inline bool minib_has_work(struct minib_thread *thread)
-{
-	if (!minib_proc_is_alive(thread->proc))
-		return true;
-	if (READ_ONCE(thread->todos.items) > 0)
-		return true;
-	if (READ_ONCE(thread->return_from_looper))
-		return true;
-	return READ_ONCE(thread->looper) &&
-	       READ_ONCE(thread->proc->todos.items) > 0;
 }
 
 static int minib_park(struct minib_thread *thread)
@@ -2104,8 +2234,12 @@ undo:
 	if (result == -ENOSPC)
 		result = 0;
 	if (enqueue_back) {
-		if (minib_todos_enqueue_first(todos, todo))
-			minib_release_todo(todo);
+		if (minib_todos_enqueue_first(todos, todo)) {
+			if (is_transaction)
+				minib_release_todo_with_transaction(todo);
+			else
+				minib_release_todo(todo);
+		}
 	}
 	*out_size = s;
 	return result;
@@ -2134,7 +2268,7 @@ static int minib_read(struct minib_thread *thread, struct minib_write_read *wr)
 		return result;
 	}
 
-	if (thread->looper) {
+	if (thread->looper && !minib_waiting_for_reply(thread)) {
 		result = minib_do_work(thread, &thread->proc->todos, rbuf,
 				       rsize - wr->read_consumed, &work_size);
 		if (result || work_size) {
@@ -2176,6 +2310,21 @@ out_copy_wr:
 	if (copy_to_user(ubuf, &wr, sizeof(wr)))
 		return -EFAULT;
 	return result;
+}
+
+static int minib_get_extended_error(struct minib_thread *thread,
+				    void __user *ubuf)
+{
+	s32 errno = 0;
+
+	if (thread->return_error.cmd != MBR_OK)
+		errno = thread->return_error.errno;
+	else if (thread->reply_error.cmd != MBR_OK)
+		errno = thread->reply_error.errno;
+
+	if (copy_to_user(ubuf, &errno, sizeof(s32)))
+		return -EFAULT;
+	return 0;
 }
 
 static int minib_open(struct inode *inode, struct file *filp)
@@ -2243,12 +2392,15 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 	if (!thread)
 		return 0;
 
+	WRITE_ONCE(thread->is_alive, false);
 	scoped_guard(mutex, &proc->threads_mutex)
 	{
 		minib_pid_erase(&thread->proc->threads, &thread->node);
 	}
 
-	minib_clear_transactions(thread);
+	// TODO clear the thread allocated payloads. Userspace can't do it now.
+	minib_release_todos(&thread->todos);
+	minib_thread_clear_stack(thread);
 	minib_put_thread(thread); // Put the init +1 refcount.
 	minib_put_thread(thread);
 
@@ -2265,7 +2417,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	minib_erase_proc_from_context(proc);
 	minib_clear_threads(proc);
 	minib_clear_mmap(proc);
-	minib_todos_clear(&proc->todos);
+	minib_release_todos(&proc->todos);
 	minib_release_acquired_objects(proc);
 	minib_release_acquired_handles(proc);
 	minib_put_proc(proc);
@@ -2298,6 +2450,9 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case MINIB_WRITE_READ:
 		result = minib_write_read(thread, ubuf);
+		break;
+	case MINIB_GET_EXTENDED_ERROR:
+		result = minib_get_extended_error(thread, ubuf);
 		break;
 	default:
 		result = -ENOTTY;

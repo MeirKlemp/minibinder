@@ -22,7 +22,7 @@ static inline void minib_todos_init(struct minib_todos_queue *todos)
 	todos->is_dead = false;
 }
 
-void minib_todos_clear(struct minib_todos_queue *todos);
+void minib_todos_set_dead(struct minib_todos_queue *todos);
 int minib_todos_enqueue(struct minib_todos_queue *todos,
 			struct minib_todo *todo);
 int minib_todos_enqueue_first(struct minib_todos_queue *todos,

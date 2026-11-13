@@ -10,6 +10,16 @@
 
 static int minib_return_from_looper(struct minib_driver *d);
 
+// Returns the errno of the last failed transaction or reply of the calling
+// thread, falling back to fallback if the driver has none.
+static int minib_extended_error(struct minib_driver *d, int fallback) {
+    __s32 err = 0;
+
+    if (ioctl(d->fd, MINIB_GET_EXTENDED_ERROR, &err) < 0)
+        return -errno;
+    return err ? err : fallback;
+}
+
 int minib_open_at(struct minib_driver *d, const char *dev) {
     int fd;
     struct minib_get_version v;
@@ -310,7 +320,7 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
 
     memset(&td, 0, sizeof(td));
     td.target.ref = (__aligned_u64)ref.handle;
-    td.target.type = MINIB_HANDLE;
+    td.target.type = ref.local ? MINIB_PTR : MINIB_HANDLE;
     td.code = (__u32)t->code, td.flags = (__u32)t->flags;
     td.buffer = (__aligned_u64)(uintptr_t)t->data.buf;
     td.size = (__aligned_u64)t->data.size;
@@ -356,6 +366,10 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
                 minib_handle_reply(d, reply, read_buffer + read + sizeof(cmd));
                 return 0;
             }
+            case MBR_FAILED_REPLY:
+                return minib_extended_error(d, -MINIB_ERR_FAILED_REPLY);
+            case MBR_DEAD_REPLY:
+                return minib_extended_error(d, -MINIB_ERR_DEAD_REPLY);
             case MBR_ACQUIRE: {
                 minib_handle_acquire(d, read_buffer + read + sizeof(cmd));
                 break;
@@ -457,6 +471,9 @@ int minib_join_thread_pool(struct minib_driver *d) {
                 break;
             }
             case MBR_TRANSACTION_COMPLETE: break;
+            // Result of a failed MBC_REPLY written by this thread.
+            case MBR_FAILED_REPLY:
+                return minib_extended_error(d, -MINIB_ERR_FAILED_REPLY);
             default:
                 // break the loop
                 read = wr.read_consumed;
@@ -549,6 +566,8 @@ const char *minib_strerror(int err) {
 
     switch (e) {
     case MINIB_ERR_ABI_MISMATCH: return "driver ABI version mismatch";
+    case MINIB_ERR_FAILED_REPLY: return "transaction or reply failed";
+    case MINIB_ERR_DEAD_REPLY:   return "target object is dead";
     default:                     return "unknown libminibinder error";
     }
 }

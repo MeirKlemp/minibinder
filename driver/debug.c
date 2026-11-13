@@ -56,6 +56,10 @@ static const char *minib_cmdstr(u32 cmd)
 		return "MBR_TRANSACTION_COMPLETE";
 	case MBR_REPLY:
 		return "MBR_REPLY";
+	case MBR_FAILED_REPLY:
+		return "MBR_FAILED_REPLY";
+	case MBR_DEAD_REPLY:
+		return "MBR_DEAD_REPLY";
 	case MBR_ACQUIRE_RELEASE:
 		return "MBR_ACQUIRE_RELEASE";
 	case MBR_ACQUIRE:
@@ -139,6 +143,11 @@ static void minib_print_todos(struct seq_file *s,
 			minib_print_transaction(s, t);
 			break;
 		}
+		case MBR_FAILED_REPLY:
+		case MBR_DEAD_REPLY: {
+			seq_printf(s, ": errno=%pe\n", ERR_PTR(e->errno));
+			break;
+		}
 		case MBR_TRANSACTION_COMPLETE: {
 			seq_puts(s, "\n");
 			break;
@@ -215,7 +224,7 @@ static void minib_print_threads(struct seq_file *s, struct minib_proc *p,
 		seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
 		if (t->todos.items)
 			minib_print_todos(s, &t->todos, indent + 2);
-		if (t->nr_transactions)
+		if (READ_ONCE(t->nr_transactions))
 			minib_print_stack(s, t, indent + 2);
 	}
 }
