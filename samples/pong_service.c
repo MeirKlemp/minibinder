@@ -93,8 +93,7 @@ int main(void) {
     if (reply.release)
         reply.release(&d, &reply);
 
-    if ((err = minib_transact(&d, (struct minib_ref){ .handle = (uintptr_t)&obj },
-                              &t, &reply))) {
+    if ((err = minib_transact(&d, minib_local_ref(&obj), &t, &reply))) {
         fprintf(stderr, "minib_transact: %s\n", minib_strerror(err));
         return 1;
     }

@@ -61,9 +61,15 @@ struct minib_object {
 
 struct minib_ref {
     uint64_t handle;
+    // The ref is an object of this process, handle holds its pointer.
+    bool local;
 };
 
 #define minib_ctx_manager_ref ((struct minib_ref){ .handle = 0 })
+
+static inline struct minib_ref minib_local_ref(struct minib_object *obj) {
+    return (struct minib_ref){ .handle = (uint64_t)(uintptr_t)obj, .local = true };
+}
 
 static inline int minib_get_fd(struct minib_driver *d) {
     return d->fd;

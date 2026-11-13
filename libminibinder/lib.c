@@ -320,7 +320,7 @@ int minib_transact(struct minib_driver *d, struct minib_ref ref,
 
     memset(&td, 0, sizeof(td));
     td.target.ref = (__aligned_u64)ref.handle;
-    td.target.type = MINIB_HANDLE;
+    td.target.type = ref.local ? MINIB_PTR : MINIB_HANDLE;
     td.code = (__u32)t->code, td.flags = (__u32)t->flags;
     td.buffer = (__aligned_u64)(uintptr_t)t->data.buf;
     td.size = (__aligned_u64)t->data.size;
