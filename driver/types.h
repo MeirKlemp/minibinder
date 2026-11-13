@@ -102,6 +102,7 @@ struct minib_thread {
 	struct mutex ts_mutex;
 	struct minib_transaction *transaction_stack; // strong reference
 	u32 nr_transactions;
+	bool waiting_for_reply;
 };
 
 struct minib_wakeup_filter {

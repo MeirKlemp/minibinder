@@ -34,6 +34,7 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
 static void minib_release_todos(struct minib_todos_queue *todos);
 static void minib_thread_clear_stack(struct minib_thread *thread);
+static bool minib_waiting_for_reply(struct minib_thread *thread);
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
 static void minib_transaction_put_refs(struct minib_proc *target,
@@ -144,7 +145,8 @@ static int minib_wakeup_func(struct wait_queue_entry *wq, unsigned int mode,
 		goto wakeup;
 	if (waiter == filter->thread_to_wakeup)
 		goto wakeup;
-	if (filter->wakeup_loopers && waiter->looper)
+	if (filter->wakeup_loopers && waiter->looper &&
+	    !minib_waiting_for_reply(waiter))
 		goto wakeup;
 	return 0; // Don't wake up.
 wakeup:
@@ -153,13 +155,14 @@ wakeup:
 
 bool minib_has_work(struct minib_thread *thread)
 {
-	// TODO: looper shouldn't do proc work if waiting for reply.
 	if (!minib_proc_is_alive(thread->proc))
 		return true;
 	if (READ_ONCE(thread->todos.items) > 0)
 		return true;
 	if (READ_ONCE(thread->return_from_looper))
 		return true;
+	if (minib_waiting_for_reply(thread))
+		return false;
 	return READ_ONCE(thread->looper) &&
 	       READ_ONCE(thread->proc->todos.items) > 0;
 }
@@ -541,6 +544,7 @@ static struct minib_thread *minib_current_thread(struct minib_proc *proc)
 	thread->looper = false;
 	thread->parked = false;
 	thread->return_from_looper = false;
+	thread->waiting_for_reply = false;
 	minib_init_todo(&thread->return_error, MBR_OK, 0, NULL, NULL, false);
 	minib_init_todo(&thread->reply_error, MBR_OK, 0, NULL, NULL, false);
 
@@ -560,8 +564,8 @@ static void __minib_thread_push_stack(struct minib_thread *thread,
 {
 	struct minib_transaction *parent = NULL;
 
-	if (!thread || !t)
-		return;
+	WARN_ON_ONCE(thread != t->from && thread != t->to);
+
 	guard(mutex)(&thread->ts_mutex);
 	parent = thread->transaction_stack;
 	if (to)
@@ -569,7 +573,8 @@ static void __minib_thread_push_stack(struct minib_thread *thread,
 	else
 		t->from_parent = parent;
 	thread->transaction_stack = minib_get_transaction(t);
-	thread->nr_transactions++;
+	WRITE_ONCE(thread->nr_transactions, thread->nr_transactions + 1);
+	WRITE_ONCE(thread->waiting_for_reply, t->to != thread);
 }
 
 static inline void minib_thread_push_sender_stack(struct minib_thread *thread,
@@ -589,21 +594,19 @@ __minib_thread_pop_stack(struct minib_thread *thread, bool to)
 {
 	struct minib_transaction *t = NULL, *parent = NULL;
 
-	if (!thread)
+	guard(mutex)(&thread->ts_mutex);
+	if (thread->nr_transactions == 0)
 		return NULL;
-	scoped_guard(mutex, &thread->ts_mutex)
-	{
-		if (thread->nr_transactions == 0)
-			return NULL;
-		t = thread->transaction_stack;
-		if (to && t->to != thread)
-			return NULL;
-		if (!to && t->from != thread)
-			return NULL;
-		parent = to ? t->to_parent : t->from_parent;
-		thread->transaction_stack = parent;
-		thread->nr_transactions--;
-	}
+	t = thread->transaction_stack;
+	if (to && t->to != thread)
+		return NULL;
+	if (!to && t->from != thread)
+		return NULL;
+	parent = to ? t->to_parent : t->from_parent;
+	thread->transaction_stack = parent;
+	WRITE_ONCE(thread->nr_transactions, thread->nr_transactions - 1);
+	WRITE_ONCE(thread->waiting_for_reply,
+		   parent && (parent == t || parent->to != thread));
 	return t;
 }
 
@@ -661,28 +664,15 @@ struct minib_transaction *minib_get_transaction(struct minib_transaction *t)
 	return t;
 }
 
-static bool minib_waiting_for_reply(struct minib_thread *t)
+static inline bool minib_waiting_for_reply(struct minib_thread *thread)
 {
-	struct minib_transaction *stack = NULL;
-
-	if (!t)
-		return false;
-
-	guard(mutex)(&t->ts_mutex);
-	stack = t->transaction_stack;
-	if (!stack)
-		return false;
-
-	return t == stack->from;
+	return READ_ONCE(thread->waiting_for_reply);
 }
 
-static bool minib_can_push_stack(struct minib_thread *t)
+static inline bool minib_can_push_stack(struct minib_thread *thread)
 {
-	if (!t)
-		return false;
-
-	guard(mutex)(&t->ts_mutex);
-	return t->nr_transactions <= MINIB_MAX_THREAD_TRANSACTIONS;
+	return READ_ONCE(thread->nr_transactions) <
+	       MINIB_MAX_THREAD_TRANSACTIONS;
 }
 
 static void minib_release_object_mutex(struct kref *ref)
@@ -1652,7 +1642,7 @@ static void minib_send_failed_reply(struct minib_transaction *t, int errno)
 
 static int minib_queue_reply(struct minib_thread *thread,
 			     struct minib_thread *target,
-			     struct minib_transaction_data *user_td)
+			     const struct minib_transaction_data *user_td)
 {
 	struct minib_todo *reply_todo = NULL;
 	struct minib_transaction *reply = NULL;
@@ -2278,8 +2268,7 @@ static int minib_read(struct minib_thread *thread, struct minib_write_read *wr)
 		return result;
 	}
 
-	// TODO: looper shouldn't do proc work if waiting for reply.
-	if (thread->looper) {
+	if (thread->looper && !minib_waiting_for_reply(thread)) {
 		result = minib_do_work(thread, &thread->proc->todos, rbuf,
 				       rsize - wr->read_consumed, &work_size);
 		if (result || work_size) {

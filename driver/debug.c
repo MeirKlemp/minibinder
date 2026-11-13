@@ -224,7 +224,7 @@ static void minib_print_threads(struct seq_file *s, struct minib_proc *p,
 		seq_printf(s, " ref=%u\n", kref_read(&t->refcount));
 		if (t->todos.items)
 			minib_print_todos(s, &t->todos, indent + 2);
-		if (t->nr_transactions)
+		if (READ_ONCE(t->nr_transactions))
 			minib_print_stack(s, t, indent + 2);
 	}
 }
