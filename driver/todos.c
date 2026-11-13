@@ -3,24 +3,11 @@
 #include "todos.h"
 #include "types.h"
 
-static void minib_release_todo_of_queue(struct minib_todo *todo,
-					struct minib_todos_queue *todos);
-
-void minib_todos_clear(struct minib_todos_queue *todos)
+void minib_todos_set_dead(struct minib_todos_queue *todos)
 {
-	LIST_HEAD(head);
-	struct minib_todo *e, *tmp;
-
 	scoped_guard(spinlock, &todos->lock)
 	{
-		list_splice_init(&todos->head, &head);
-		todos->items = 0;
 		todos->is_dead = true;
-	}
-
-	list_for_each_entry_safe(e, tmp, &head, node) {
-		list_del_init(&e->node);
-		minib_release_todo_of_queue(e, todos);
 	}
 }
 
@@ -109,39 +96,6 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 	todo->obj = obj;
 	todo->free_on_release = free_on_release;
 	INIT_LIST_HEAD(&todo->node);
-}
-
-static void minib_release_todo_of_queue(struct minib_todo *todo,
-					struct minib_todos_queue *todos)
-{
-	struct minib_proc *obj_proc = NULL;
-	struct minib_object *release_obj = NULL;
-
-	if (!todo->obj)
-		goto release;
-
-	obj_proc = todo->obj->proc;
-	scoped_guard(spinlock, &todo->obj->acquire_lock)
-	{
-		if (todos != todo->obj->todos)
-			goto release;
-
-		if (&obj_proc->todos != todo->obj->todos) {
-			// Move todo to proc todos instead of releasing it.
-			if (!minib_todos_enqueue(&obj_proc->todos, todo)) {
-				todo->obj->todos = &obj_proc->todos;
-				minib_wakeup_looper(obj_proc);
-				return;
-			}
-		}
-
-		todo->obj->todos = NULL;
-		release_obj = todo->obj;
-	}
-
-release:
-	minib_release_todo(todo);
-	minib_put_object_mutex(release_obj);
 }
 
 void minib_release_todo(struct minib_todo *todo)

@@ -32,6 +32,8 @@ MODULE_AUTHOR("Meir Klemfner");
 MODULE_VERSION("0.1.0");
 MODULE_DESCRIPTION("A mini implementation of Android's binder");
 
+static void minib_release_todos(struct minib_todos_queue *todos);
+static void minib_thread_clear_stack(struct minib_thread *thread);
 static int minib_free_alloc(struct minib_proc *p, unsigned long off,
 			    struct minib_thread *owner);
 static void minib_transaction_put_refs(struct minib_proc *target,
@@ -247,7 +249,8 @@ static void minib_clear_threads(struct minib_proc *proc)
 	rbtree_postorder_for_each_entry_safe(node, tmp, &tree, rb) {
 		thread = container_of(node, struct minib_thread, node);
 		WRITE_ONCE(thread->is_alive, false);
-		// minib_clear_transactions(thread);
+		minib_release_todos(&thread->todos);
+		minib_thread_clear_stack(thread);
 		minib_put_thread(thread);
 	}
 }
@@ -1586,6 +1589,7 @@ static int minib_write_transaction(struct minib_thread *thread,
 		goto out_err;
 	}
 
+	// From now on, the reply_error is for the new transaction.
 	minib_thread_clear_error(thread, &thread->reply_error);
 
 	if (!minib_can_push_stack(thread)) {
@@ -1756,6 +1760,71 @@ out_err_replier:
 	minib_release_todo(complete);
 	minib_thread_set_error(thread, &thread->return_error, err);
 	return 0;
+}
+
+static void minib_release_todo_with_transaction(struct minib_todo *todo)
+{
+	if (todo->cmd == MBR_TRANSACTION) {
+		minib_send_failed_reply(todo->transaction, -ESRCH);
+		todo->transaction = NULL;
+	}
+
+	minib_release_todo(todo);
+}
+
+static void minib_release_todo_with_object(struct minib_todo *todo,
+					   struct minib_todos_queue *todos)
+{
+	struct minib_proc *obj_proc = todo->obj->proc;
+	struct minib_object *release_obj = NULL;
+
+	scoped_guard(spinlock, &todo->obj->acquire_lock)
+	{
+		if (todos != todo->obj->todos)
+			goto release;
+
+		if (&obj_proc->todos != todo->obj->todos) {
+			// Move todo to proc todos instead of releasing it.
+			if (!minib_todos_enqueue(&obj_proc->todos, todo)) {
+				todo->obj->todos = &obj_proc->todos;
+				minib_wakeup_looper(obj_proc);
+				return;
+			}
+		}
+
+		todo->obj->todos = NULL;
+		release_obj = todo->obj;
+	}
+
+release:
+	minib_release_todo(todo);
+	minib_put_object_mutex(release_obj);
+}
+
+static void minib_release_todos(struct minib_todos_queue *todos)
+{
+	struct minib_todo *todo = NULL;
+
+	minib_todos_set_dead(todos);
+	todo = minib_todos_dequeue(todos);
+	while (todo) {
+		if (todo->transaction)
+			minib_release_todo_with_transaction(todo);
+		else if (todo->obj)
+			minib_release_todo_with_object(todo, todos);
+		else
+			minib_release_todo(todo);
+
+		todo = minib_todos_dequeue(todos);
+	}
+}
+
+static void minib_thread_clear_stack(struct minib_thread *thread)
+{
+	struct minib_transaction *t = minib_thread_pop_receiver_stack(thread);
+
+	if (t)
+		minib_send_failed_reply(t, -ESRCH);
 }
 
 static void minib_enter_looper(struct minib_thread *thread)
@@ -2175,8 +2244,12 @@ undo:
 	if (result == -ENOSPC)
 		result = 0;
 	if (enqueue_back) {
-		if (minib_todos_enqueue_first(todos, todo))
-			minib_release_todo(todo);
+		if (minib_todos_enqueue_first(todos, todo)) {
+			if (is_transaction)
+				minib_release_todo_with_transaction(todo);
+			else
+				minib_release_todo(todo);
+		}
 	}
 	*out_size = s;
 	return result;
@@ -2337,9 +2410,8 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 	}
 
 	// TODO clear the thread allocated payloads. Userspace can't do it now.
-	// TODO Release stack
-	// minib_clear_transactions(thread);
-	minib_todos_clear(&thread->todos);
+	minib_release_todos(&thread->todos);
+	minib_thread_clear_stack(thread);
 	minib_put_thread(thread); // Put the init +1 refcount.
 	minib_put_thread(thread);
 
@@ -2356,7 +2428,7 @@ static int minib_release(struct inode *inode, struct file *filp)
 	minib_erase_proc_from_context(proc);
 	minib_clear_threads(proc);
 	minib_clear_mmap(proc);
-	minib_todos_clear(&proc->todos);
+	minib_release_todos(&proc->todos);
 	minib_release_acquired_objects(proc);
 	minib_release_acquired_handles(proc);
 	minib_put_proc(proc);
