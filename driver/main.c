@@ -1218,6 +1218,8 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 	return off;
 
 out_free_alloc:
+	// Nothing was translated yet, so avoid releasing refs.
+	td->nr_offsets = 0;
 	minib_free_alloc(proc, off, NULL);
 	return result;
 }
