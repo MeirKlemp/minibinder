@@ -20,6 +20,7 @@
 #include <linux/uaccess.h>
 #include <linux/limits.h>
 #include <linux/overflow.h>
+#include <linux/highmem.h>
 
 #include <uapi/minibinder.h>
 #include <uapi/minibinder_flags.h>
@@ -1221,44 +1222,147 @@ out_free_alloc:
 	return result;
 }
 
-static struct minib_object_ref *
-minib_get_transaction_object_ref(struct minib_proc *target,
-				 struct minib_transaction_data *td,
-				 u32 offset_nr)
+static int __minib_copy_alloc(struct minib_proc *proc, unsigned long offset,
+			      void *buffer, u32 size, bool from)
 {
-	struct minib_object_ref *result = NULL;
 	struct page *page = NULL;
-	u32 offset;
+	u32 copied = 0, to_copy = 0;
 
-	// find offset in offsets page
-	offset = td->offsets + offset_nr * MINIB_SIZEOF_OFFSET;
-	if (offset_in_page(offset) + sizeof(offset) > PAGE_SIZE)
-		// TODO vmalloc pages so this won't be a problem.
-		return NULL;
+	while (copied < size) {
+		page = proc->pages[offset >> PAGE_SHIFT];
+		if (!page)
+			return -EFAULT;
+		to_copy =
+			min(size - copied, PAGE_SIZE - offset_in_page(offset));
+		if (from)
+			memcpy_from_page(buffer, page, offset_in_page(offset),
+					 to_copy);
+		else
+			memcpy_to_page(page, offset_in_page(offset), buffer,
+				       to_copy);
+		copied += to_copy;
+		offset += to_copy;
+		buffer += to_copy;
+	}
 
-	page = target->pages[offset >> PAGE_SHIFT];
-	if (!page)
-		return NULL;
+	return 0;
+}
 
-	memcpy(&offset, page_address(page) + offset_in_page(offset),
-	       MINIB_SIZEOF_OFFSET);
+static inline int minib_copy_from_alloc(struct minib_proc *proc,
+					unsigned long offset, void *buffer,
+					u32 size)
+{
+	return __minib_copy_alloc(proc, offset, buffer, size, true);
+}
 
-	if (offset + sizeof(*result) > td->size)
-		return NULL;
-	if (offset % MINIB_OBJECT_REF_ALIGNMENT != 0)
-		return NULL;
+static inline int minib_copy_to_alloc(struct minib_proc *proc,
+				      unsigned long offset, const void *buffer,
+				      u32 size)
+{
+	return __minib_copy_alloc(proc, offset, (void *)buffer, size, false);
+}
 
-	offset += td->buffer;
-	if (offset_in_page(offset) + sizeof(*result) > PAGE_SIZE)
-		// TODO vmalloc pages so this won't be a problem.
-		return NULL;
+static int minib_copy_object_ref_offset(struct minib_proc *target,
+					struct minib_transaction_data *td,
+					u32 offset_nr, u32 *offset)
+{
+	unsigned long page_offset = 0;
+	int err = 0;
 
-	page = target->pages[offset >> PAGE_SHIFT];
-	if (!page)
-		return NULL;
+	// copy object offset from offsets buffer
+	page_offset = td->offsets + offset_nr * MINIB_SIZEOF_OFFSET;
+	err = minib_copy_from_alloc(target, page_offset, offset,
+				    MINIB_SIZEOF_OFFSET);
+	if (err)
+		return err;
+	if (range_overflows_t(u32, *offset, sizeof(struct minib_object_ref),
+			      td->size))
+		return -EFAULT;
+	if (*offset % MINIB_OBJECT_REF_ALIGNMENT != 0)
+		return -EINVAL;
+	return 0;
+}
 
-	result = page_address(page) + offset_in_page(offset);
-	return result;
+static int __minib_copy_object_ref(struct minib_proc *target,
+				   struct minib_transaction_data *td,
+				   u32 offset, struct minib_object_ref *obj_ref,
+				   bool from)
+{
+	unsigned long page_offset = 0;
+
+	page_offset = td->buffer + offset;
+	return __minib_copy_alloc(target, page_offset, obj_ref,
+				  sizeof(*obj_ref), from);
+}
+
+static inline int
+minib_copy_object_ref_from_alloc(struct minib_proc *target,
+				 struct minib_transaction_data *td, u32 offset,
+				 struct minib_object_ref *obj_ref)
+{
+	return __minib_copy_object_ref(target, td, offset, obj_ref, true);
+}
+
+static inline int
+minib_copy_object_ref_to_alloc(struct minib_proc *target,
+			       struct minib_transaction_data *td, u32 offset,
+			       struct minib_object_ref *obj_ref)
+{
+	return __minib_copy_object_ref(target, td, offset, obj_ref, false);
+}
+
+// Puts the handles and the objects' local refs on the transaction's payload.
+static void minib_transaction_put_refs(struct minib_proc *target,
+				       struct minib_transaction *t)
+{
+	struct minib_handle *handle;
+	struct minib_object *obj;
+	struct minib_object_ref obj_ref;
+	u32 i = 0, end = t->data.nr_offsets, offset = 0;
+	int err = 0;
+
+	for (i = 0; i < end; i++) {
+		err = minib_copy_object_ref_offset(target, &t->data, i,
+						   &offset);
+		if (err)
+			continue;
+		err = minib_copy_object_ref_from_alloc(target, &t->data, offset,
+						       &obj_ref);
+		if (err)
+			continue;
+
+		if (obj_ref.type == MINIB_PTR) {
+			scoped_guard(mutex, &target->objects_mutex)
+			{
+				obj = minib_find_object(&target->objects,
+							obj_ref.ref);
+				minib_get_object(obj);
+			}
+			if (obj) {
+				minib_object_local_ref_dec(obj, NULL);
+				minib_put_object_mutex(obj);
+			}
+		}
+
+		if (obj_ref.type == MINIB_HANDLE) {
+			if (obj_ref.ref == 0) {
+				obj = minib_ctx_manager_get();
+				minib_object_local_ref_dec(obj, NULL);
+				minib_put_object_mutex(obj);
+				continue;
+			}
+			scoped_guard(mutex, &target->handles_mutex)
+			{
+				handle = minib_find_handle(
+					&target->handles_by_nr, obj_ref.ref);
+			}
+			if (handle) {
+				minib_object_local_ref_dec(handle->ref, NULL);
+				// Put handle held by the transaction.
+				minib_put_handle_mutex(handle);
+			}
+		}
+	}
 }
 
 static int minib_translate_object_ref(struct minib_object_ref *obj_ref,
@@ -1338,54 +1442,6 @@ out_put:
 	return result;
 }
 
-// Puts the handles and the objects' local refs on the transaction's payload.
-static void minib_transaction_put_refs(struct minib_proc *target,
-				       struct minib_transaction *t)
-{
-	struct minib_handle *handle;
-	struct minib_object *obj;
-	struct minib_object_ref *obj_ref;
-	u32 i = 0, end = t->data.nr_offsets;
-
-	for (i = 0; i < end; i++) {
-		obj_ref = minib_get_transaction_object_ref(target, &t->data, i);
-		if (!obj_ref)
-			continue;
-
-		if (obj_ref->type == MINIB_PTR) {
-			scoped_guard(mutex, &target->objects_mutex)
-			{
-				obj = minib_find_object(&target->objects,
-							obj_ref->ref);
-				minib_get_object(obj);
-			}
-			if (obj) {
-				minib_object_local_ref_dec(obj, NULL);
-				minib_put_object_mutex(obj);
-			}
-		}
-
-		if (obj_ref->type == MINIB_HANDLE) {
-			if (obj_ref->ref == 0) {
-				obj = minib_ctx_manager_get();
-				minib_object_local_ref_dec(obj, NULL);
-				minib_put_object_mutex(obj);
-				continue;
-			}
-			scoped_guard(mutex, &target->handles_mutex)
-			{
-				handle = minib_find_handle(
-					&target->handles_by_nr, obj_ref->ref);
-			}
-			if (handle) {
-				minib_object_local_ref_dec(handle->ref, NULL);
-				// Put handle held by the transaction.
-				minib_put_handle_mutex(handle);
-			}
-		}
-	}
-}
-
 // translates transaction objects and handles from one proc to another.
 // goes through the offsets and the payload in target's mmap.
 static int minib_translate_transaction(struct minib_thread *thread,
@@ -1393,20 +1449,25 @@ static int minib_translate_transaction(struct minib_thread *thread,
 				       struct minib_transaction *t)
 {
 	struct minib_transaction_data *td = &t->data;
-	struct minib_object_ref *obj_ref;
-	u32 i = 0;
-	int result = 0;
+	struct minib_object_ref obj_ref;
+	u32 i = 0, offset = 0;
+	int err = 0;
 
 	for (i = 0; i < td->nr_offsets; i++) {
-		obj_ref = minib_get_transaction_object_ref(target, td, i);
-		if (!obj_ref) {
-			result = -EINVAL;
+		err = minib_copy_object_ref_offset(target, td, i, &offset);
+		if (err)
 			goto out_undo;
-		}
+		err = minib_copy_object_ref_from_alloc(target, td, offset,
+						       &obj_ref);
+		if (err)
+			goto out_undo;
 
-		result = minib_translate_object_ref(obj_ref, thread, target);
-		if (result)
+		err = minib_translate_object_ref(&obj_ref, thread, target);
+		if (err)
 			goto out_undo;
+
+		WARN_ON_ONCE(minib_copy_object_ref_to_alloc(target, td, offset,
+							    &obj_ref));
 	}
 
 	return 0;
@@ -1414,7 +1475,7 @@ static int minib_translate_transaction(struct minib_thread *thread,
 out_undo:
 	// When minib_free_alloc is called, release exactly [0, i).
 	td->nr_offsets = i;
-	return result;
+	return err;
 }
 
 // If owner thread is set, only free transactions belonging to the owner.
