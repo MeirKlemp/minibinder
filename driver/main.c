@@ -864,31 +864,37 @@ out_put_obj:
 	minib_put_object_mutex(release_obj);
 	return 0;
 }
+
 static inline int minib_object_local_ref_inc(struct minib_object *obj,
 					     struct minib_todos_queue *todos)
 {
 	return __minib_object_update_ref(obj, true, false, todos, true);
 }
+
 static inline int minib_object_self_ref_inc(struct minib_object *obj,
 					    struct minib_todos_queue *todos)
 {
 	return __minib_object_update_ref(obj, false, true, todos, true);
 }
+
 static inline int minib_object_shared_ref_inc(struct minib_object *obj,
 					      struct minib_todos_queue *todos)
 {
 	return __minib_object_update_ref(obj, false, false, todos, true);
 }
+
 static inline void minib_object_local_ref_dec(struct minib_object *obj,
 					      struct minib_todos_queue *todos)
 {
 	__minib_object_update_ref(obj, true, false, todos, false);
 }
+
 static inline int minib_object_self_ref_dec(struct minib_object *obj,
 					    struct minib_todos_queue *todos)
 {
 	return __minib_object_update_ref(obj, false, true, todos, false);
 }
+
 static inline int minib_object_shared_ref_dec(struct minib_object *obj,
 					      struct minib_todos_queue *todos)
 {
