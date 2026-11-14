@@ -1160,25 +1160,72 @@ out:
 	return ret;
 }
 
-static int minib_copy_user_payload(struct minib_proc *target, unsigned long off,
-				   const void __user *src, u32 size)
+static int __minib_copy_alloc(struct minib_proc *proc, unsigned long offset,
+			      struct iov_iter *iter, bool from)
 {
-	struct page *p;
-	u32 copy_size;
+	struct page *page = NULL;
+	size_t len;
 
-	while (size) {
-		p = target->pages[off >> PAGE_SHIFT];
-		copy_size = min(size, PAGE_SIZE - offset_in_page(off));
-		if (!p)
+	while (iov_iter_count(iter)) {
+		if (WARN_ON_ONCE((offset >> PAGE_SHIFT) >=
+				 MINIB_MMAP_MAX_PAGES))
 			return -EFAULT;
-		if (copy_from_user(page_address(p) + offset_in_page(off), src,
-				   copy_size))
+		page = proc->pages[offset >> PAGE_SHIFT];
+		len = min(iov_iter_count(iter),
+			  PAGE_SIZE - offset_in_page(offset));
+		if (!page)
 			return -EFAULT;
-		off += copy_size;
-		src += copy_size;
-		size -= copy_size;
+		if (from) {
+			// copy from alloc into iter
+			if (copy_page_to_iter(page, offset_in_page(offset), len,
+					      iter) != len)
+				return -EFAULT;
+		} else {
+			// copy from iter into alloc
+			if (copy_page_from_iter(page, offset_in_page(offset),
+						len, iter) != len)
+				return -EFAULT;
+		}
+		offset += len;
 	}
+
 	return 0;
+}
+
+static int minib_copy_alloc(struct minib_proc *proc, unsigned long offset,
+			    void *buffer, u32 size, bool from)
+{
+	struct iov_iter iter;
+	struct kvec kv = { .iov_base = buffer, .iov_len = size };
+
+	iov_iter_kvec(&iter, from ? ITER_DEST : ITER_SOURCE, &kv, 1, size);
+	return __minib_copy_alloc(proc, offset, &iter, from);
+}
+
+static inline int minib_copy_from_alloc(struct minib_proc *proc,
+					unsigned long offset, void *dst,
+					u32 size)
+{
+	return minib_copy_alloc(proc, offset, dst, size, true);
+}
+
+static inline int minib_copy_to_alloc(struct minib_proc *proc,
+				      unsigned long offset, const void *src,
+				      u32 size)
+{
+	return minib_copy_alloc(proc, offset, (void *)src, size, false);
+}
+
+static int minib_copy_user_to_alloc(struct minib_proc *proc,
+				    unsigned long offset,
+				    const void __user *src, u32 size)
+{
+	struct iov_iter iter;
+	int err = import_ubuf(ITER_SOURCE, (void __user *)src, size, &iter);
+
+	if (err)
+		return err;
+	return __minib_copy_alloc(proc, offset, &iter, false);
 }
 
 static long minib_copy_transaction_payload(struct minib_proc *proc,
@@ -1207,12 +1254,12 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 	if (off < 0)
 		return off;
 
-	result = minib_copy_user_payload(proc, off, buffer, buffer_size);
+	result = minib_copy_user_to_alloc(proc, off, buffer, buffer_size);
 	if (result)
 		goto out_free_alloc;
 
-	result = minib_copy_user_payload(proc, off + buffer_size, offsets,
-					 offsets_size);
+	result = minib_copy_user_to_alloc(proc, off + buffer_size, offsets,
+					  offsets_size);
 	if (result)
 		goto out_free_alloc;
 	return off;
@@ -1222,46 +1269,6 @@ out_free_alloc:
 	td->nr_offsets = 0;
 	minib_free_alloc(proc, off, NULL);
 	return result;
-}
-
-static int __minib_copy_alloc(struct minib_proc *proc, unsigned long offset,
-			      void *buffer, u32 size, bool from)
-{
-	struct page *page = NULL;
-	u32 copied = 0, to_copy = 0;
-
-	while (copied < size) {
-		page = proc->pages[offset >> PAGE_SHIFT];
-		if (!page)
-			return -EFAULT;
-		to_copy =
-			min(size - copied, PAGE_SIZE - offset_in_page(offset));
-		if (from)
-			memcpy_from_page(buffer, page, offset_in_page(offset),
-					 to_copy);
-		else
-			memcpy_to_page(page, offset_in_page(offset), buffer,
-				       to_copy);
-		copied += to_copy;
-		offset += to_copy;
-		buffer += to_copy;
-	}
-
-	return 0;
-}
-
-static inline int minib_copy_from_alloc(struct minib_proc *proc,
-					unsigned long offset, void *buffer,
-					u32 size)
-{
-	return __minib_copy_alloc(proc, offset, buffer, size, true);
-}
-
-static inline int minib_copy_to_alloc(struct minib_proc *proc,
-				      unsigned long offset, const void *buffer,
-				      u32 size)
-{
-	return __minib_copy_alloc(proc, offset, (void *)buffer, size, false);
 }
 
 static int minib_copy_object_ref_offset(struct minib_proc *target,
@@ -1280,7 +1287,7 @@ static int minib_copy_object_ref_offset(struct minib_proc *target,
 	if (range_overflows_t(u32, *offset, sizeof(struct minib_object_ref),
 			      td->size))
 		return -EFAULT;
-	if (*offset % MINIB_OBJECT_REF_ALIGNMENT != 0)
+	if ((td->buffer + *offset) % MINIB_OBJECT_REF_ALIGNMENT != 0)
 		return -EINVAL;
 	return 0;
 }
@@ -1293,8 +1300,8 @@ static int __minib_copy_object_ref(struct minib_proc *target,
 	unsigned long page_offset = 0;
 
 	page_offset = td->buffer + offset;
-	return __minib_copy_alloc(target, page_offset, obj_ref,
-				  sizeof(*obj_ref), from);
+	return minib_copy_alloc(target, page_offset, obj_ref, sizeof(*obj_ref),
+				from);
 }
 
 static inline int
