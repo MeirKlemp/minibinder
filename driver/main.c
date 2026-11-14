@@ -36,8 +36,7 @@ MODULE_DESCRIPTION("A mini implementation of Android's binder");
 static void minib_release_todos(struct minib_todos_queue *todos);
 static void minib_thread_clear_stack(struct minib_thread *thread);
 static bool minib_waiting_for_reply(struct minib_thread *thread);
-static int minib_free_alloc(struct minib_proc *p, unsigned long off,
-			    struct minib_thread *owner);
+static int minib_free_transaction_alloc(struct minib_transaction *t);
 static void minib_transaction_put_refs(struct minib_proc *target,
 				       struct minib_transaction *t);
 static int minib_object_local_ref_inc(struct minib_object *obj,
@@ -640,11 +639,14 @@ minib_thread_pop_sender_stack(struct minib_thread *thread)
 // Current thread must be from thread to get the correct from_euid.
 static void minib_init_transaction(struct minib_transaction *t,
 				   struct minib_thread *from,
-				   struct minib_thread *to)
+				   struct minib_thread *to,
+				   struct minib_proc *to_proc)
 {
+	WARN_ON_ONCE(to && to->proc != to_proc);
 	t->from = minib_get_thread(from);
 	t->from_parent = NULL;
 	t->from_euid = current_euid();
+	t->to_proc = minib_get_proc(to_proc);
 	t->to = minib_get_thread(to);
 	t->to_parent = NULL;
 	t->allocation_size = 0;
@@ -657,6 +659,7 @@ static void minib_release_transaction(struct kref *ref)
 		container_of(ref, struct minib_transaction, refcount);
 	minib_put_thread(t->from);
 	minib_put_thread(t->to);
+	minib_put_proc(t->to_proc);
 	kmem_cache_free(minib_context.transactions_cache, t);
 }
 
@@ -1273,7 +1276,7 @@ static long minib_copy_transaction_payload(struct minib_proc *proc,
 out_free_alloc:
 	// Nothing was translated yet, so avoid releasing refs.
 	td->nr_offsets = 0;
-	minib_free_alloc(proc, off, NULL);
+	minib_free_transaction_alloc(t);
 	return result;
 }
 
@@ -1488,37 +1491,35 @@ static int minib_translate_transaction(struct minib_thread *thread,
 	return 0;
 
 out_undo:
-	// When minib_free_alloc is called, release exactly [0, i).
+	// When minib_free_transaction_alloc is called, release exactly [0, i).
 	td->nr_offsets = i;
 	return err;
 }
 
-// If owner thread is set, only free transactions belonging to the owner.
-static int minib_free_alloc(struct minib_proc *p, unsigned long off,
-			    struct minib_thread *owner)
+static int minib_free_transaction_alloc(struct minib_transaction *t)
 {
+	struct minib_proc *proc = t->to_proc;
 	struct minib_transaction *entry;
+	unsigned long off = t->data.buffer;
 
-	scoped_guard(mutex, &p->mmap_mutex)
+	if (!t->data.size)
+		return 0;
+
+	scoped_guard(mutex, &proc->mmap_mutex)
 	{
-		entry = xa_load(&p->alloc_transactions, off);
-		if (!entry)
+		entry = xa_load(&proc->alloc_transactions, off);
+		if (t != entry)
 			return -EINVAL;
-		if (owner && entry->to != owner)
-			return -EINVAL;
-		xa_erase(&p->alloc_transactions, off);
-		p->nr_alloc_transactions--;
+		xa_erase(&proc->alloc_transactions, off);
+		proc->nr_alloc_transactions--;
 	}
-
-	minib_transaction_put_refs(p, entry);
-
-	scoped_guard(mutex, &p->mmap_mutex)
-	{
-		gen_pool_free(p->mmap_pool, MINIB_MMAP_POOL_BASE + off,
-			      entry->allocation_size);
-	}
-
 	minib_put_transaction(entry);
+	minib_transaction_put_refs(proc, t);
+	scoped_guard(mutex, &proc->mmap_mutex)
+	{
+		gen_pool_free(proc->mmap_pool, MINIB_MMAP_POOL_BASE + off,
+			      t->allocation_size);
+	}
 	return 0;
 }
 
@@ -1610,7 +1611,7 @@ static int minib_queue_transaction(struct minib_thread *thread,
 	t = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
 	if (!t)
 		return -ENOMEM;
-	minib_init_transaction(t, thread, NULL);
+	minib_init_transaction(t, thread, NULL, target->proc);
 	memcpy(&t->data, user_td, sizeof(t->data));
 	td = &t->data;
 
@@ -1680,8 +1681,7 @@ out_undo_push:
 	minib_thread_pop_sender_stack(thread);
 	minib_put_transaction(t);
 out_free_alloc:
-	if (td->size)
-		minib_free_alloc(target->proc, off, NULL);
+	minib_free_transaction_alloc(t);
 out_free_todos:
 	minib_release_todo(complete);
 	minib_release_todo(transaction_todo);
@@ -1779,7 +1779,7 @@ static int minib_queue_reply(struct minib_thread *thread,
 	reply = kmem_cache_zalloc(minib_context.transactions_cache, GFP_KERNEL);
 	if (!reply)
 		return -ENOMEM;
-	minib_init_transaction(reply, thread, target);
+	minib_init_transaction(reply, thread, target, target->proc);
 	memcpy(&reply->data, user_td, sizeof(reply->data));
 	td = &reply->data;
 
@@ -1822,8 +1822,7 @@ static int minib_queue_reply(struct minib_thread *thread,
 	goto out;
 
 out_free_alloc:
-	if (td->size)
-		minib_free_alloc(target->proc, off, NULL);
+	minib_free_transaction_alloc(reply);
 out_free_todo:
 	minib_release_todo(reply_todo);
 out:
@@ -1880,8 +1879,12 @@ out_err_replier:
 
 static void minib_release_todo_with_transaction(struct minib_todo *todo)
 {
+	struct minib_transaction *t = todo->transaction;
+
+	WARN_ON_ONCE(minib_free_transaction_alloc(t));
+
 	if (todo->cmd == MBR_TRANSACTION) {
-		minib_send_failed_reply(todo->transaction, -ESRCH);
+		minib_send_failed_reply(t, -ESRCH);
 		todo->transaction = NULL;
 	}
 
@@ -1975,14 +1978,25 @@ static void minib_return_from_looper(struct minib_thread *thread)
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 {
 	struct minib_free_buffer fb;
+	struct minib_transaction *t;
 	unsigned long off;
+	int err = 0;
 
 	if (copy_from_user(&fb, buf, sizeof(fb)))
 		return -EFAULT;
 
 	off = fb.buffer;
 
-	return minib_free_alloc(thread->proc, off, thread);
+	scoped_guard(mutex, &thread->proc->mmap_mutex)
+	{
+		t = xa_load(&thread->proc->alloc_transactions, off);
+		if (!t)
+			return -EINVAL;
+	}
+
+	err = minib_free_transaction_alloc(t);
+	minib_put_transaction(t);
+	return err;
 }
 
 static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
@@ -2524,7 +2538,6 @@ static int minib_flush(struct file *filp, fl_owner_t id)
 		minib_pid_erase(&thread->proc->threads, &thread->node);
 	}
 
-	// TODO clear the thread allocated payloads. Userspace can't do it now.
 	minib_release_todos(&thread->todos);
 	minib_thread_clear_stack(thread);
 	minib_put_thread(thread); // Put the init +1 refcount.
@@ -2542,8 +2555,8 @@ static int minib_release(struct inode *inode, struct file *filp)
 	wake_up_interruptible_all(&proc->rq);
 	minib_erase_proc_from_context(proc);
 	minib_clear_threads(proc);
-	minib_clear_mmap(proc);
 	minib_release_todos(&proc->todos);
+	minib_clear_mmap(proc);
 	minib_release_acquired_objects(proc);
 	minib_release_acquired_handles(proc);
 	minib_put_proc(proc);

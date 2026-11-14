@@ -121,6 +121,7 @@ struct minib_transaction {
 
 	struct minib_transaction *to_parent; // strong reference
 	struct minib_thread *to; // strong reference
+	struct minib_proc *to_proc; // strong reference
 };
 
 struct minib_object {
