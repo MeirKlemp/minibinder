@@ -78,27 +78,37 @@ static void minib_print_transaction(struct seq_file *s,
 	if (!t->from)
 		seq_puts(s, "null");
 	else {
-		if (!minib_proc_is_alive(t->from->proc))
-			seq_puts(s, "dead:");
 		seq_printf(s, "%u", pid_nr(t->from->tid));
+		if (!minib_thread_is_alive(t->from))
+			seq_puts(s, " (dead)");
 	}
 
 	seq_puts(s, " to=");
 	if (!t->to)
 		seq_puts(s, "null");
 	else {
-		if (!minib_proc_is_alive(t->to->proc))
-			seq_puts(s, "dead:");
 		seq_printf(s, "%u", pid_nr(t->to->tid));
+		if (!minib_thread_is_alive(t->to))
+			seq_puts(s, " (dead)");
+	}
+
+	seq_puts(s, " proc=");
+	if (!t->to_proc)
+		seq_puts(s, "null");
+	else {
+		seq_printf(s, "%u", pid_nr(t->to_proc->pid));
+		if (!t->to && !minib_proc_is_alive(t->to_proc))
+			seq_puts(s, " (dead)");
 	}
 
 	seq_printf(
 		s,
-		" target=0x%p (%s) code=%u sender pid=%u euid=%u size=%u offsets=%u alloc size=%u ref=%u\n",
+		" target=0x%p (%s)%s code=%u sender pid=%u euid=%u size=%u offsets=%u alloc size=%u ref=%u\n",
 		u64_to_user_ptr(t->data.target.ref),
-		minib_reftype_str(t->data.target.type), t->data.code,
-		t->data.sender_pid, t->data.sender_euid, t->data.size,
-		t->data.nr_offsets, t->allocation_size,
+		minib_reftype_str(t->data.target.type),
+		minib_transaction_delivered(t) ? " delivered" : "",
+		t->data.code, t->data.sender_pid, t->data.sender_euid,
+		t->data.size, t->data.nr_offsets, t->allocation_size,
 		kref_read(&t->refcount));
 }
 

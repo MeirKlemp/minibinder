@@ -650,6 +650,7 @@ static void minib_init_transaction(struct minib_transaction *t,
 	t->to = minib_get_thread(to);
 	t->to_parent = NULL;
 	t->allocation_size = 0;
+	t->delivered = false;
 	kref_init(&t->refcount);
 }
 
@@ -674,6 +675,11 @@ struct minib_transaction *minib_get_transaction(struct minib_transaction *t)
 	if (t)
 		kref_get(&t->refcount);
 	return t;
+}
+
+bool minib_transaction_delivered(struct minib_transaction *t)
+{
+	return READ_ONCE(t->delivered);
 }
 
 static inline bool minib_waiting_for_reply(struct minib_thread *thread)
@@ -1132,6 +1138,7 @@ static int minib_populate_pages(struct minib_proc *proc, unsigned long off,
 static long minib_alloc_payload(struct minib_proc *proc, u32 size,
 				struct minib_transaction *t)
 {
+	struct minib_transaction_data *td = &t->data;
 	unsigned long addr, off;
 	long ret;
 
@@ -1157,7 +1164,11 @@ static long minib_alloc_payload(struct minib_proc *proc, u32 size,
 
 	minib_get_transaction(t);
 	proc->nr_alloc_transactions++;
+
 	t->allocation_size = size;
+	td->buffer = off;
+	td->offsets = off + td->size;
+
 	ret = off;
 	goto out;
 
@@ -1645,9 +1656,6 @@ static int minib_queue_transaction(struct minib_thread *thread,
 			goto out_free_todos;
 		}
 
-		td->buffer = off;
-		td->offsets = off + td->size;
-
 		err = minib_translate_transaction(thread, target->proc, t);
 		if (err)
 			goto out_free_alloc;
@@ -1800,9 +1808,6 @@ static int minib_queue_reply(struct minib_thread *thread,
 			err = off;
 			goto out_free_todo;
 		}
-
-		td->buffer = off;
-		td->offsets = off + td->size;
 
 		err = minib_translate_transaction(thread, target->proc, reply);
 		if (err)
@@ -1990,8 +1995,14 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 	scoped_guard(mutex, &thread->proc->mmap_mutex)
 	{
 		t = xa_load(&thread->proc->alloc_transactions, off);
-		if (!t)
-			return -EINVAL;
+		minib_get_transaction(t);
+	}
+
+	if (!t)
+		return -EINVAL;
+	if (!minib_transaction_delivered(t)) {
+		minib_put_transaction(t);
+		return -EINVAL;
 	}
 
 	err = minib_free_transaction_alloc(t);
@@ -2236,6 +2247,8 @@ static int minib_do_transaction_work(struct minib_thread *thread, u32 cmd,
 		minib_put_transaction(t2);
 		t2 = NULL;
 	}
+
+	WRITE_ONCE(t->delivered, true);
 
 	return 0;
 
