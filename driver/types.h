@@ -121,6 +121,9 @@ struct minib_transaction {
 
 	struct minib_transaction *to_parent; // strong reference
 	struct minib_thread *to; // strong reference
+	struct minib_proc *to_proc; // strong reference
+
+	bool delivered;
 };
 
 struct minib_object {
@@ -199,6 +202,7 @@ void minib_release_todo(struct minib_todo *todo);
 
 struct minib_transaction *minib_get_transaction(struct minib_transaction *t);
 void minib_put_transaction(struct minib_transaction *t);
+bool minib_transaction_delivered(struct minib_transaction *t);
 
 struct minib_object *minib_get_object(struct minib_object *obj);
 void minib_put_object_mutex(struct minib_object *obj);
