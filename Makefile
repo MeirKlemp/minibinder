@@ -2,7 +2,9 @@
 #
 #   make            build driver, library and tests
 #   make driver     out-of-tree kernel module (driver/)
-#   make lib        libminibinder (libminibinder/)
+#   make lib        libminibinder, C++ (libminibinder/)
+#   make lib-old    the original C library (libminibinder_old/), which
+#                   tests/ and samples/ still link against
 #   make tests      userspace test programs (tests/)
 #   make samples    userspace samples programs (samples/)
 #   make cc         regenerate compile_commands.json for clangd/editors
@@ -18,16 +20,17 @@ KDIR    ?= $(TOP_DIR)/../../linux
 
 DRIVER_DIR := $(TOP_DIR)/driver
 LIB_DIR    := $(TOP_DIR)/libminibinder
+OLD_LIB_DIR := $(TOP_DIR)/libminibinder_old
 TESTS_DIR  := $(TOP_DIR)/tests
 SAMPLES_DIR  := $(TOP_DIR)/samples
 
 # Directory layout for the userspace builds lives in common.mk, which the
 # sub-makes include directly; nothing needs exporting here.
 
-.PHONY: all driver modules lib tests samples clean modules_install cc \
+.PHONY: all driver modules lib lib-old tests samples clean modules_install cc \
 	check-format format install-hooks
 
-all: driver lib tests samples
+all: driver lib lib-old tests samples
 
 driver modules:
 	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) modules
@@ -35,10 +38,13 @@ driver modules:
 lib:
 	$(MAKE) -C $(LIB_DIR)
 
-tests: lib
+lib-old:
+	$(MAKE) -C $(OLD_LIB_DIR)
+
+tests: lib-old
 	$(MAKE) -C $(TESTS_DIR)
 
-samples: lib
+samples: lib-old
 	$(MAKE) -C $(SAMPLES_DIR)
 
 # clangd reads compile_commands.json from the top of the tree. The driver
@@ -48,8 +54,8 @@ cc: driver
 	$(TOP_DIR)/scripts/gen-compile-commands.py $(KDIR)
 
 # Both halves of the tree are checked against their own style: kernel style
-# for driver/ and include/uapi/, the 4-space style for libminibinder/, tests/
-# and samples/. KDIR is where checkpatch.pl is found.
+# for driver/ and include/uapi/, the 4-space style for libminibinder/,
+# libminibinder_old/, tests/ and samples/. KDIR is where checkpatch.pl is found.
 check-format:
 	KDIR=$(KDIR) $(TOP_DIR)/scripts/check-format.sh
 
@@ -66,5 +72,6 @@ modules_install:
 clean:
 	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) clean
 	$(MAKE) -C $(LIB_DIR) clean
+	$(MAKE) -C $(OLD_LIB_DIR) clean
 	$(MAKE) -C $(TESTS_DIR) clean
 	$(MAKE) -C $(SAMPLES_DIR) clean

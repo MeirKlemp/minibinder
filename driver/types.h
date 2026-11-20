@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 
 #include <uapi/minibinder.h>
+#include <uapi/minibinder_flags.h>
 
 #include "rb_pid.h"
 #include "rb_u64.h"

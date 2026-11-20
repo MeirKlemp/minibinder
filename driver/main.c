@@ -22,9 +22,6 @@
 #include <linux/overflow.h>
 #include <linux/highmem.h>
 
-#include <uapi/minibinder.h>
-#include <uapi/minibinder_flags.h>
-
 #include "types.h"
 #include "debug.h"
 
