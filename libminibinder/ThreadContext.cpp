@@ -29,84 +29,97 @@ std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, uint32_t code,
 }
 
 bool ThreadContext::addWriteBuffer(uint32_t cmd, void *buffer, size_t size) {
-    if (size > UINT_MAX - sizeof(cmd))
-        return false;
-    if (size + sizeof(cmd) > writeSize - bytesToWrite)
+    if (!write.canWrite(sizeof(cmd) + size))
         return false;
 
-    memcpy(write + bytesToWrite, &cmd, sizeof(cmd));
-    bytesToWrite += sizeof(cmd);
+    write.writeCommand(cmd);
     if (size) {
-        memcpy(write + bytesToWrite, buffer, size);
-        bytesToWrite += size;
+        write.write(buffer, size);
     }
 
     return true;
 }
 
 std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
+    std::optional<uint32_t> cmdOpt;
+    struct minib_transaction_data td;
+    uint32_t cmd;
+
     while (true) {
-        talkWithDriver();
-    }
-}
+        if (talkWithDriver())
+            return nullptr;
 
-void ThreadContext::talkWithDriver() {
-    int fd = ProcessState::instance().getFd();
-    struct minib_write_read wr = {
-        .write_size = (__u32)bytesToWrite,
-        .write_consumed = 0,
-        .write_buffer = (__aligned_u64)(uintptr_t)write,
-        .read_size = readSize,
-        .read_consumed = bytesToRead,
-        .read_buffer = (__aligned_u64)(uintptr_t)read,
-    };
+        cmdOpt = read.readCommand();
+        if (!cmdOpt.has_value())
+            continue;
 
-    if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
-        // TODO handle different errors.
-        return;
-    bytesToRead = wr.read_consumed;
-}
-
-void ThreadContext::handleReadBuffer() {
-    // TODO fatal on unknown command or incomplete command.
-    uint32_t cmd, cmdSize;
-    char *ptr = read;
-
-    while (bytesToRead) {
-        if (sizeof(cmd) > bytesToRead)
-            break;
-        memcpy(&cmd, ptr, sizeof(cmd));
-        if (_IOC_TYPE(cmd) != MINIB_READ_MAGIC)
-            break;
-        cmdSize = _IOC_SIZE(cmd);
-        if (sizeof(cmd) + cmdSize > bytesToRead)
-            break;
+        cmd = cmdOpt.value();
         switch (cmd) {
-        case MBR_TRANSACTION: {
-            break;
-        }
-        case MBR_REPLY: {
-            break;
-        }
-        case MBR_ACQUIRE: {
-            break;
-        }
-        case MBR_RELEASE: {
-            break;
-        }
         case MBR_TRANSACTION_COMPLETE: {
             break;
         }
+        case MBR_REPLY: {
+            if (read.read(&td, sizeof(td)) != sizeof(td))
+                return nullptr; // TODO fatal error.
+            return std::make_shared(
+                Parcel(td.buffer, td.size, td.offsets, td.nr_offsets, freeBuffer));
+        }
         case MBR_FAILED_REPLY: {
-            break;
+            return nullptr;
         }
         default: {
-            bytesToRead = 0;
-            return;
+            executeCommand(cmd);
+            break;
         }
         }
-        ptr += sizeof(cmd) + cmdSize;
-        bytesToRead -= sizeof(cmd) + cmdSize;
     }
-    bytesToRead = 0;
+}
+
+int ThreadContext::talkWithDriver(bool doReceive) {
+    int fd = ProcessState::instance().getFd();
+    struct minib_write_read wr = {
+        .write_size = (__u32)write.bytesLeft(),
+        .write_consumed = 0,
+        .write_buffer = (__aligned_u64)(uintptr_t)write.getBuffer(),
+        .read_size = (__u32)read.getSize(),
+        .read_consumed = 0,
+        .read_buffer = (__aligned_u64)(uintptr_t)read.getBuffer(),
+    };
+
+    if (!doReceive || read.bytesLeft())
+        wr.read_size = 0;
+    if (!wr.write_size && !wr.read_size)
+        return 0;
+
+    write.clear();
+    read.clear();
+
+    if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
+        return -errno;
+
+    read.setBytesLeft(wr.read_consumed);
+    return 0;
+}
+
+void ThreadContext::executeCommand(uint32_t cmd) {
+    // TODO fatal on unknown command or incomplete command.
+    uint32_t cmdSize;
+
+    cmdSize = _IOC_SIZE(cmd);
+    if (!read.canRead(cmdSize))
+        return;
+    switch (cmd) {
+    case MBR_TRANSACTION: {
+        break;
+    }
+    case MBR_ACQUIRE: {
+        break;
+    }
+    case MBR_RELEASE: {
+        break;
+    }
+    default: {
+        break;
+    }
+    }
 }
