@@ -21,10 +21,10 @@ class ThreadContext {
         return inst;
     }
 
-    std::shared_ptr<Parcel> transact(BinderRef ref, uint32_t code,
+    std::shared_ptr<Parcel> transact(Binder::Ref ref, uint32_t code,
                                      std::shared_ptr<const Parcel> data,
                                      uint32_t flags);
-    void freeBuffer(void *buffer);
+    void freeBuffer(const char *buffer);
 
     ThreadContext(const ThreadContext &) = delete;
     ThreadContext operator=(const ThreadContext &) = delete;
@@ -33,8 +33,7 @@ class ThreadContext {
 
   private:
     ThreadContext()
-        : write(MINIB_DEFAULT_WRITE_READ_SIZE),
-          read(MINIB_DEFAULT_WRITE_READ_SIZE) {
+        : out(MINIB_DEFAULT_WRITE_READ_SIZE), in(MINIB_DEFAULT_WRITE_READ_SIZE) {
     }
 
     bool addWriteBuffer(uint32_t cmd, void *buffer, size_t size);
@@ -43,8 +42,8 @@ class ThreadContext {
     void executeCommand(uint32_t cmd);
 
   private:
-    CommandBuffer write;
-    CommandBuffer read;
+    CommandBuffer out;
+    CommandBuffer in;
 };
 
 } // namespace minibinder
