@@ -9,7 +9,7 @@
 
 using namespace minibinder;
 
-std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, uint32_t code,
+std::shared_ptr<Parcel> ThreadContext::transact(Binder::Ref ref, uint32_t code,
                                                 std::shared_ptr<const Parcel> data,
                                                 uint32_t flags) {
     struct minib_transaction_data td;
@@ -29,12 +29,12 @@ std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, uint32_t code,
 }
 
 bool ThreadContext::addWriteBuffer(uint32_t cmd, void *buffer, size_t size) {
-    if (!write.canWrite(sizeof(cmd) + size))
+    if (!out.canWrite(sizeof(cmd) + size))
         return false;
 
-    write.writeCommand(cmd);
+    out.writeCommand(cmd);
     if (size) {
-        write.write(buffer, size);
+        out.write(buffer, size);
     }
 
     return true;
@@ -49,7 +49,7 @@ std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
         if (talkWithDriver())
             return nullptr;
 
-        cmdOpt = read.readCommand();
+        cmdOpt = in.readCommand();
         if (!cmdOpt.has_value())
             continue;
 
@@ -59,10 +59,10 @@ std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
             break;
         }
         case MBR_REPLY: {
-            if (read.read(&td, sizeof(td)) != sizeof(td))
+            if (in.read(&td, sizeof(td)) != sizeof(td))
                 return nullptr; // TODO fatal error.
-            return std::make_shared(
-                Parcel(td.buffer, td.size, td.offsets, td.nr_offsets, freeBuffer));
+            return Parcel::fromIPC((void *)td.buffer, (uint32_t)td.size,
+                                   (uint32_t *)td.offsets, (uint32_t)td.nr_offsets);
         }
         case MBR_FAILED_REPLY: {
             return nullptr;
@@ -78,26 +78,26 @@ std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
 int ThreadContext::talkWithDriver(bool doReceive) {
     int fd = ProcessState::instance().getFd();
     struct minib_write_read wr = {
-        .write_size = (__u32)write.bytesLeft(),
+        .write_size = (__u32)out.bytesLeft(),
         .write_consumed = 0,
-        .write_buffer = (__aligned_u64)(uintptr_t)write.getBuffer(),
-        .read_size = (__u32)read.getSize(),
+        .write_buffer = (__aligned_u64)(uintptr_t)out.getBuffer(),
+        .read_size = (__u32)in.getSize(),
         .read_consumed = 0,
-        .read_buffer = (__aligned_u64)(uintptr_t)read.getBuffer(),
+        .read_buffer = (__aligned_u64)(uintptr_t)in.getBuffer(),
     };
 
-    if (!doReceive || read.bytesLeft())
+    if (!doReceive || in.bytesLeft())
         wr.read_size = 0;
     if (!wr.write_size && !wr.read_size)
         return 0;
 
-    write.clear();
-    read.clear();
+    out.clear();
+    in.clear();
 
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
         return -errno;
 
-    read.setBytesLeft(wr.read_consumed);
+    in.setBytesLeft(wr.read_consumed);
     return 0;
 }
 
@@ -106,7 +106,7 @@ void ThreadContext::executeCommand(uint32_t cmd) {
     uint32_t cmdSize;
 
     cmdSize = _IOC_SIZE(cmd);
-    if (!read.canRead(cmdSize))
+    if (!in.canRead(cmdSize))
         return;
     switch (cmd) {
     case MBR_TRANSACTION: {
