@@ -14,11 +14,13 @@ bool ProcessState::openAt(const char *dev) {
     int fd;
     void *base;
 
-    if (isOpened() && devPath == dev)
+    std::lock_guard lock(mMutex);
+
+    if (isOpened() && mDevPath == dev)
         return true;
 
     if (isOpened())
-        close();
+        closeLockless();
 
     fd = ::open(dev, O_RDWR);
     if (fd < 0)
@@ -26,6 +28,7 @@ bool ProcessState::openAt(const char *dev) {
 
     if (ioctl(fd, MINIB_GET_VERSION, &v) < 0) {
         ::close(fd);
+        return false;
     }
 
     if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version)) {
@@ -39,25 +42,27 @@ bool ProcessState::openAt(const char *dev) {
         return false;
     }
 
-    this->fd = fd;
-    this->devPath = dev;
-    this->abiVersion = v.abi_version;
-    this->caps = v.caps;
-    this->base = base;
+    this->mFd = fd;
+    this->mDevPath = dev;
+    this->mAbiVersion = v.abi_version;
+    this->mCaps = v.caps;
+    this->mBase = base;
 
     return true;
 }
 
-void ProcessState::close() {
+void ProcessState::closeLockless() {
     if (!isOpened())
         return;
-    ::close(fd);
+    ::close(mFd);
 
-    fd = -1;
-    devPath = 0;
-    abiVersion = 0;
-    caps = 0;
-    base = 0;
+    mFd = -1;
+    mDevPath = nullptr;
+    mAbiVersion = 0;
+    mCaps = 0;
+    mBase = nullptr;
+
+    mHeldBinders.clear();
 }
 
 ProcessState::~ProcessState() {
@@ -65,8 +70,10 @@ ProcessState::~ProcessState() {
 }
 
 void ProcessState::hold(std::shared_ptr<Binder> binder) {
-    heldBinders.insert(binder);
+    std::lock_guard lock(mMutex);
+    mHeldBinders.insert(binder);
 }
 void ProcessState::unhold(std::shared_ptr<Binder> binder) {
-    heldBinders.erase(binder);
+    std::lock_guard lock(mMutex);
+    mHeldBinders.erase(binder);
 }
