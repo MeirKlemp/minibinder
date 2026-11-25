@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <unordered_set>
 
 namespace minibinder {
@@ -20,16 +21,19 @@ class ProcessState {
         return openAt("/dev/minibinder");
     }
     bool openAt(const char *dev);
-    void close();
+    void close() {
+        std::lock_guard lock(mMutex);
+        closeLockless();
+    }
 
     bool isOpened() const {
-        return fd >= 0;
+        return mFd >= 0;
     }
     int getFd() const {
-        return fd;
+        return mFd;
     }
     void *getBase() const {
-        return base;
+        return mBase;
     }
 
     void hold(std::shared_ptr<Binder> binder);
@@ -44,13 +48,17 @@ class ProcessState {
     ProcessState() = default;
     ~ProcessState();
 
-    const char *devPath = 0;
-    int fd = -1;
-    std::uint32_t abiVersion = 0;
-    std::uint32_t caps = 0;
-    void *base = 0;
+    void closeLockless();
 
-    std::unordered_set<std::shared_ptr<Binder>> heldBinders;
+    mutable std::mutex mMutex;
+
+    const char *volatile mDevPath = nullptr;
+    volatile int mFd = -1;
+    volatile std::uint32_t mAbiVersion = 0;
+    volatile std::uint32_t mCaps = 0;
+    void *volatile mBase = nullptr;
+
+    std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
 };
 
 } // namespace minibinder
