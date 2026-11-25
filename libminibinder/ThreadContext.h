@@ -40,6 +40,7 @@ class ThreadContext {
     std::shared_ptr<Parcel> waitForResponse();
     int talkWithDriver(bool doRecieve = true);
     void executeCommand(std::uint32_t cmd);
+    bool replyTransaction(std::shared_ptr<Parcel> reply);
 
   private:
     CommandBuffer out;
