@@ -63,3 +63,10 @@ void ProcessState::close() {
 ProcessState::~ProcessState() {
     close();
 }
+
+void ProcessState::hold(std::shared_ptr<Binder> binder) {
+    heldBinders.insert(binder);
+}
+void ProcessState::unhold(std::shared_ptr<Binder> binder) {
+    heldBinders.erase(binder);
+}

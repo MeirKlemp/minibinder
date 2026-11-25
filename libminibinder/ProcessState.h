@@ -1,7 +1,11 @@
 #ifndef LIBMINIBINDER_PROCESS_STATE_H_
 #define LIBMINIBINDER_PROCESS_STATE_H_
 
-#include <stdint.h>
+#include "Binder.h"
+
+#include <cstdint>
+#include <memory>
+#include <unordered_set>
 
 namespace minibinder {
 
@@ -28,6 +32,9 @@ class ProcessState {
         return base;
     }
 
+    void hold(std::shared_ptr<Binder> binder);
+    void unhold(std::shared_ptr<Binder> binder);
+
     ProcessState(const ProcessState &) = delete;
     ProcessState operator=(const ProcessState &) = delete;
     ProcessState(ProcessState &&) = delete;
@@ -39,9 +46,11 @@ class ProcessState {
 
     const char *devPath = 0;
     int fd = -1;
-    uint32_t abiVersion = 0;
-    uint32_t caps = 0;
+    std::uint32_t abiVersion = 0;
+    std::uint32_t caps = 0;
     void *base = 0;
+
+    std::unordered_set<std::shared_ptr<Binder>> heldBinders;
 };
 
 } // namespace minibinder
