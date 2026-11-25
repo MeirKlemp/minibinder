@@ -5,7 +5,7 @@
 #include <uapi/minibinder.h>
 
 #include <sys/ioctl.h>
-#include <limits.h>
+#include <climits>
 
 using namespace minibinder;
 
@@ -14,14 +14,15 @@ std::shared_ptr<Parcel> ThreadContext::transact(Binder::Ref ref, std::uint32_t c
                                                 std::uint32_t flags) {
     struct minib_transaction_data td;
 
-    memset(&td, 0, sizeof(td));
-    td.target.ref = (__aligned_u64)ref.ref;
-    td.target.type = (__u32)ref.type;
-    td.code = (__u32)code, td.flags = (__u32)flags;
-    td.buffer = (__aligned_u64)(std::uintptr_t)data->getBuffer();
-    td.size = (__aligned_u64)data->getSize();
-    td.offsets = (__aligned_u64)(std::uintptr_t)data->getOffsets();
-    td.nr_offsets = (__aligned_u64)data->getOffsetsSize();
+    std::memset(&td, 0, sizeof(td));
+    td.target.ref = ref.ref;
+    td.target.type = ref.type;
+    td.code = code;
+    td.flags = flags;
+    td.buffer = reinterpret_cast<std::uintptr_t>(data->getBuffer());
+    td.size = data->getSize();
+    td.offsets = reinterpret_cast<std::uintptr_t>(data->getOffsets());
+    td.nr_offsets = data->getOffsetsSize();
 
     if (!addWriteBuffer(MBC_TRANSACTION, &td, sizeof(td)))
         return nullptr;
@@ -62,9 +63,11 @@ std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
         case MBR_REPLY: {
             if (in.read(&td, sizeof(td)) != sizeof(td))
                 return nullptr; // TODO fatal error.
-            return Parcel::fromIPC((void *)td.buffer, (std::uint32_t)td.size,
-                                   (std::uint32_t *)td.offsets,
-                                   (std::uint32_t)td.nr_offsets);
+            return td.size ? Parcel::fromIPC(
+                                 reinterpret_cast<void *>(td.buffer), td.size,
+                                 reinterpret_cast<std::uint32_t *>(td.offsets),
+                                 td.nr_offsets)
+                           : nullptr;
         }
         case MBR_FAILED_REPLY: {
             return nullptr;
@@ -80,7 +83,7 @@ std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
 int ThreadContext::talkWithDriver(bool doReceive) {
     int fd = ProcessState::instance().getFd();
     struct minib_write_read wr = {
-        .write_size = (__u32)out.bytesLeft(),
+        .write_size = (__u32)out.getSize(),
         .write_consumed = 0,
         .write_buffer = (__aligned_u64)(std::uintptr_t)out.getBuffer(),
         .read_size = (__u32)in.getSize(),
@@ -88,57 +91,93 @@ int ThreadContext::talkWithDriver(bool doReceive) {
         .read_buffer = (__aligned_u64)(std::uintptr_t)in.getBuffer(),
     };
 
-    if (!doReceive || in.bytesLeft())
+    if (!doReceive || in.getSize())
         wr.read_size = 0;
     if (!wr.write_size && !wr.read_size)
         return 0;
 
-    out.clear();
-    in.clear();
+    out.setEndPosition(0);
+    in.setEndPosition(0);
 
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
         return -errno;
 
-    in.setBytesLeft(wr.read_consumed);
+    in.setEndPosition(wr.read_consumed);
     return 0;
 }
 
 void ThreadContext::executeCommand(std::uint32_t cmd) {
     // TODO fatal on unknown command or incomplete command.
+    ProcessState &processState = ProcessState::instance();
     std::uint32_t cmdSize = _IOC_SIZE(cmd);
+
     if (!in.canRead(cmdSize))
         return;
+
     switch (cmd) {
     case MBR_TRANSACTION: {
         struct minib_transaction_data td;
         if (in.read(&td, sizeof(td)) != sizeof(td))
             return;
-        std::shared_ptr<Binder> binder =
-            Binder::at({ td.target.ref, td.target.type });
+        auto binder = Binder::at({ td.target.ref, td.target.type });
         if (!binder)
             return;
-        auto data = Parcel::fromIPC((void *)td.buffer, (std::uint32_t)td.size,
-                                    (std::uint32_t *)td.offsets,
-                                    (std::uint32_t)td.nr_offsets);
+        auto data =
+            td.size ? Parcel::fromIPC(reinterpret_cast<void *>(td.buffer), td.size,
+                                      reinterpret_cast<std::uint32_t *>(td.offsets),
+                                      td.nr_offsets)
+                    : nullptr;
         auto reply = binder->transact(td.code, data, td.flags);
+        if (!replyTransaction(reply))
+            return;
         break;
     }
     case MBR_ACQUIRE: {
         struct minib_object_ref ref;
         if (in.read(&ref, sizeof(ref)) != sizeof(ref))
             return;
-        ProcessState::instance().hold(Binder::at({ ref.ref, ref.type }));
+        auto binder = Binder::at({ ref.ref, ref.type });
+        if (!binder)
+            return;
+        processState.hold(binder);
+        if (!addWriteBuffer(MBC_ACQUIRE_DONE, &ref, sizeof(ref))) {
+            processState.unhold(binder);
+            return;
+        }
         break;
     }
     case MBR_RELEASE: {
         struct minib_object_ref ref;
         if (in.read(&ref, sizeof(ref)) != sizeof(ref))
             return;
-        ProcessState::instance().unhold(Binder::at({ ref.ref, ref.type }));
+        auto binder = Binder::at({ ref.ref, ref.type });
+        if (!binder)
+            return;
+        processState.unhold(binder);
         break;
     }
     default: {
         break;
     }
     }
+}
+
+bool ThreadContext::replyTransaction(std::shared_ptr<Parcel> reply) {
+    struct minib_transaction_data td;
+    bool emptyReply = reply == nullptr || reply->getSize() == 0;
+
+    std::memset(&td, 0, sizeof(td));
+
+    if (!emptyReply) {
+        td.buffer = reinterpret_cast<std::uintptr_t>(reply->getBuffer());
+        td.size = reply->getSize();
+        td.offsets = reinterpret_cast<std::uintptr_t>(reply->getOffsets());
+        td.nr_offsets = reply->getOffsetsSize();
+    }
+
+    if (!addWriteBuffer(MBC_REPLY, &td, sizeof(td)))
+        return false;
+    if (talkWithDriver(false))
+        return false;
+    return true;
 }
