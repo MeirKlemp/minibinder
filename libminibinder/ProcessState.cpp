@@ -16,11 +16,11 @@ bool ProcessState::openAt(const char *dev) {
 
     std::lock_guard lock(mMutex);
 
-    if (isOpened() && mDevPath == dev)
+    if (isOpenedLocked() && mDevPath == dev)
         return true;
 
-    if (isOpened())
-        closeLockless();
+    if (isOpenedLocked())
+        closeLocked();
 
     fd = ::open(dev, O_RDWR);
     if (fd < 0)
@@ -51,7 +51,7 @@ bool ProcessState::openAt(const char *dev) {
     return true;
 }
 
-void ProcessState::closeLockless() {
+void ProcessState::closeLocked() {
     if (!isOpened())
         return;
     ::close(mFd);

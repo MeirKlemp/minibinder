@@ -23,16 +23,19 @@ class ProcessState {
     bool openAt(const char *dev);
     void close() {
         std::lock_guard lock(mMutex);
-        closeLockless();
+        closeLocked();
     }
 
     bool isOpened() const {
-        return mFd >= 0;
+        std::lock_guard lock(mMutex);
+        return isOpenedLocked();
     }
     int getFd() const {
+        std::lock_guard lock(mMutex);
         return mFd;
     }
     void *getBase() const {
+        std::lock_guard lock(mMutex);
         return mBase;
     }
 
@@ -48,15 +51,18 @@ class ProcessState {
     ProcessState() = default;
     ~ProcessState();
 
-    void closeLockless();
+    void closeLocked();
+    int isOpenedLocked() const {
+        return mFd >= 0;
+    }
 
     mutable std::mutex mMutex;
 
-    const char *volatile mDevPath = nullptr;
-    volatile int mFd = -1;
-    volatile std::uint32_t mAbiVersion = 0;
-    volatile std::uint32_t mCaps = 0;
-    void *volatile mBase = nullptr;
+    const char *mDevPath = nullptr;
+    int mFd = -1;
+    std::uint32_t mAbiVersion = 0;
+    std::uint32_t mCaps = 0;
+    void *mBase = nullptr;
 
     std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
 };
