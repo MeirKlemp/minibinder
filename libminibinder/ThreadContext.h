@@ -7,9 +7,9 @@
 
 #include <uapi/minibinder_flags.h>
 
+#include <cstdint>
+#include <cstring>
 #include <memory>
-#include <stdint.h>
-#include <string.h>
 #include <thread>
 
 namespace minibinder {
@@ -21,9 +21,9 @@ class ThreadContext {
         return inst;
     }
 
-    std::shared_ptr<Parcel> transact(Binder::Ref ref, uint32_t code,
+    std::shared_ptr<Parcel> transact(Binder::Ref ref, std::uint32_t code,
                                      std::shared_ptr<const Parcel> data,
-                                     uint32_t flags);
+                                     std::uint32_t flags);
     void freeBuffer(const char *buffer);
 
     ThreadContext(const ThreadContext &) = delete;
@@ -36,10 +36,10 @@ class ThreadContext {
         : out(MINIB_DEFAULT_WRITE_READ_SIZE), in(MINIB_DEFAULT_WRITE_READ_SIZE) {
     }
 
-    bool addWriteBuffer(uint32_t cmd, void *buffer, size_t size);
+    bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
     std::shared_ptr<Parcel> waitForResponse();
     int talkWithDriver(bool doRecieve = true);
-    void executeCommand(uint32_t cmd);
+    void executeCommand(std::uint32_t cmd);
 
   private:
     CommandBuffer out;
