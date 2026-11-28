@@ -10,8 +10,8 @@ clangd needs one database for two very different builds:
                against its -d argument, which for an out-of-tree module is
                the module directory, NOT the kernel tree.
 
-  everything   g++ (libminibinder/, C++) or gcc (libminibinder_old/, tests/,
-  else         samples/), with the flags common.mk and the per-directory
+  everything   g++ (libminibinder/, samples/: C++) or gcc (libminibinder_old/,
+  else         tests/, samples_old/: C), with the flags common.mk and the per-directory
                Makefiles define.  There is no .cmd trail to recover, so the
                entries are synthesised from the same include paths.
 
@@ -53,7 +53,7 @@ with tempfile.NamedTemporaryFile(suffix='.json') as tmp:
 # mirrors WARNINGS/CFLAGS/CXXFLAGS/CXXSTD/CPPFLAGS in common.mk and the
 # CPPFLAGS each directory's Makefile adds
 flags = ['-Wall', '-Wextra', '-O2', '-g', '-I%s/include' % TOP]
-lib = ['-I%s/libminibinder' % TOP, '-I%s/libminibinder/include' % TOP]
+lib = ['-I%s/libminibinder/include' % TOP]
 old = ['-I%s/libminibinder_old/include' % TOP]
 
 cxx = ['g++', '-std=c++20'] + flags + lib
@@ -62,7 +62,8 @@ c_old = ['gcc'] + flags + old
 for pattern, cmd in (('libminibinder/*.cpp', cxx),
                      ('libminibinder_old/*.c', c_old),
                      ('tests/*.c', c_old),
-                     ('samples/*.c', c_old)):
+                     ('samples/*.cpp', cxx),
+                     ('samples_old/*.c', c_old)):
     for src in sorted(glob.glob(os.path.join(TOP, pattern))):
         entries.append({
             'directory': TOP,

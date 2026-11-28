@@ -1,7 +1,8 @@
 #ifndef LIBMINIBINDER_PARCEL_H_
 #define LIBMINIBINDER_PARCEL_H_
 
-#include "Binder.h"
+#include <minibinder/Export.h>
+#include <minibinder/Binder.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -15,7 +16,7 @@
 
 namespace minibinder {
 
-class Parcel : std::enable_shared_from_this<Parcel> {
+class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
   public:
     class Builder;
     class Reader;
@@ -23,7 +24,7 @@ class Parcel : std::enable_shared_from_this<Parcel> {
     static Builder builder() {
         return Builder();
     }
-    Reader reader() {
+    Reader reader() const {
         return Reader(shared_from_this());
     }
     static std::shared_ptr<Parcel> fromIPC(void *buffer, std::uint32_t size,
@@ -79,7 +80,7 @@ class Parcel : std::enable_shared_from_this<Parcel> {
       public:
         template <std::integral T> Builder &write(T value) {
             alignBuffer(sizeof(T));
-            auto v = reinterpret_cast<const char *>(value);
+            auto v = reinterpret_cast<const char *>(&value);
             mData->mBuffer.insert(mData->mBuffer.end(), v, v + sizeof(T));
             return *this;
         }
@@ -127,7 +128,7 @@ class Parcel : std::enable_shared_from_this<Parcel> {
         };
 
       private:
-        std::unique_ptr<DataHolder> mData;
+        std::unique_ptr<DataHolder> mData = std::make_unique<DataHolder>();
     };
 
   private:
@@ -162,7 +163,7 @@ class Parcel : std::enable_shared_from_this<Parcel> {
   public:
     class Reader {
       public:
-        Reader(std::shared_ptr<Parcel> parcel) : mParcel(parcel) {
+        Reader(std::shared_ptr<const Parcel> parcel) : mParcel(parcel) {
         }
 
         void setPosAt(std::size_t pos) {
@@ -231,7 +232,7 @@ class Parcel : std::enable_shared_from_this<Parcel> {
         std::optional<Binder::Ref> read();
 
       private:
-        std::shared_ptr<Parcel> mParcel;
+        std::shared_ptr<const Parcel> mParcel;
         std::size_t mPos = 0;
     };
 };

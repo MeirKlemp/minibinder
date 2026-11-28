@@ -1,13 +1,15 @@
 #ifndef LIBMINIBINDER_COMMAND_BUFFER_H_
 #define LIBMINIBINDER_COMMAND_BUFFER_H_
 
+#include <minibinder/Export.h>
+
 #include <cstdint>
 #include <optional>
 #include <vector>
 
 namespace minibinder {
 
-class CommandBuffer {
+class MINIB_API CommandBuffer {
   public:
     CommandBuffer(std::uint32_t capacity) : mCapacity(capacity), mBuffer(capacity) {
     }

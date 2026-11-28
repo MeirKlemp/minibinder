@@ -1,6 +1,6 @@
-#include "ThreadContext.h"
+#include <minibinder/ThreadContext.h>
 
-#include "ProcessState.h"
+#include <minibinder/ProcessState.h>
 
 #include <uapi/minibinder.h>
 
@@ -9,9 +9,9 @@
 
 using namespace minibinder;
 
-std::shared_ptr<Parcel> ThreadContext::transact(Binder::Ref ref, std::uint32_t code,
-                                                std::shared_ptr<const Parcel> data,
-                                                std::uint32_t flags) {
+std::shared_ptr<const Parcel>
+ThreadContext::transact(Binder::Ref ref, std::uint32_t code,
+                        std::shared_ptr<const Parcel> data, std::uint32_t flags) {
     struct minib_transaction_data td;
 
     std::memset(&td, 0, sizeof(td));
@@ -29,6 +29,24 @@ std::shared_ptr<Parcel> ThreadContext::transact(Binder::Ref ref, std::uint32_t c
     return waitForResponse();
 }
 
+void ThreadContext::freeBuffer(const char *buffer) {
+    struct minib_free_buffer fb{ reinterpret_cast<uintptr_t>(buffer) };
+    addWriteBuffer(MBC_FREE_BUFFER, &fb, sizeof(fb));
+    talkWithDriver(false);
+}
+
+bool ThreadContext::setContextManager(Binder::Ref ref) {
+    int fd = ProcessState::instance().getFd();
+    struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
+    if (ioctl(fd, MINIB_SET_CTX_MANAGER, &obj_ref) < 0)
+        return false;
+    return true;
+}
+
+ThreadContext::ThreadContext()
+    : out(MINIB_DEFAULT_WRITE_READ_SIZE), in(MINIB_DEFAULT_WRITE_READ_SIZE) {
+}
+
 bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
                                    std::size_t size) {
     if (!out.canWrite(sizeof(cmd) + size))
@@ -42,7 +60,7 @@ bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
     return true;
 }
 
-std::shared_ptr<Parcel> ThreadContext::waitForResponse() {
+std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
     std::optional<std::uint32_t> cmdOpt;
     struct minib_transaction_data td;
     std::uint32_t cmd;
@@ -162,7 +180,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     }
 }
 
-bool ThreadContext::replyTransaction(std::shared_ptr<Parcel> reply) {
+bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
     struct minib_transaction_data td;
     bool emptyReply = reply == nullptr || reply->getSize() == 0;
 

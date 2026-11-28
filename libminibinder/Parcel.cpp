@@ -1,6 +1,6 @@
-#include "Parcel.h"
+#include <minibinder/Parcel.h>
 
-#include "ThreadContext.h"
+#include <minibinder/ThreadContext.h>
 
 #include <uapi/minibinder.h>
 

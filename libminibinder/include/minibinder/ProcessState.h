@@ -1,7 +1,7 @@
 #ifndef LIBMINIBINDER_PROCESS_STATE_H_
 #define LIBMINIBINDER_PROCESS_STATE_H_
 
-#include "Binder.h"
+#include <minibinder/Export.h>
 
 #include <cstdint>
 #include <memory>
@@ -10,7 +10,9 @@
 
 namespace minibinder {
 
-class ProcessState {
+class Binder;
+
+class MINIB_API ProcessState {
   public:
     static ProcessState &instance() {
         static ProcessState inst;

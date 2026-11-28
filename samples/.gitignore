@@ -1,7 +1,8 @@
-# Every .c here builds to an extension-less binary of the same name, so
+# Every .cpp here builds to an extension-less binary of the same name, so
 # ignore everything and re-include the sources. New samples need no edit.
 *
 !.gitignore
 !Makefile
-!*.c
+!*.cpp
 !*.h
+!*.hpp
