@@ -1,6 +1,8 @@
 #ifndef LIBMINIBINDER_BINDER_H_
 #define LIBMINIBINDER_BINDER_H_
 
+#include <minibinder/Export.h>
+
 #include <uapi/minibinder_flags.h>
 
 #include <cstdint>
@@ -10,7 +12,7 @@ namespace minibinder {
 
 class Parcel;
 
-class Binder : std::enable_shared_from_this<Binder> {
+class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
   public:
     struct Ref {
         std::uint64_t ref;
@@ -18,9 +20,9 @@ class Binder : std::enable_shared_from_this<Binder> {
     };
 
   public:
-    virtual std::shared_ptr<Parcel> transact(std::uint32_t code,
-                                             std::shared_ptr<const Parcel> data,
-                                             std::uint32_t flags) = 0;
+    virtual std::shared_ptr<const Parcel>
+    transact(std::uint32_t code, std::shared_ptr<const Parcel> data,
+             std::uint32_t flags) = 0;
 
     Ref getRef() const {
         return ref;

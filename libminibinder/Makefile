@@ -1,8 +1,8 @@
 # libminibinder - userspace wrapper around the minibinder uapi, in C++.
 #
 # Every .cpp in this directory is part of the library; adding a source is
-# just adding a file. Headers are found relative to this directory, plus
-# include/ if you split out public headers later.
+# just adding a file. All headers live in include/minibinder/ and are
+# included as <minibinder/Foo.h>, by the library and its users alike.
 
 SELF_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 include $(SELF_DIR)/../common.mk
@@ -14,7 +14,7 @@ VERSION_MINOR := 1
 VERSION_PATCH := 0
 VERSION       := $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_PATCH)
 
-CPPFLAGS += -I$(LIB_DIR) -I$(LIB_DIR)/include
+CPPFLAGS += -I$(LIB_DIR)/include
 
 # Only symbols explicitly marked visibility("default") are exported from
 # the shared object.

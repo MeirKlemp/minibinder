@@ -1,16 +1,17 @@
 #ifndef LIBMINIBINDER_CONTEXT_MANAGER_H_
 #define LIBMINIBINDER_CONTEXT_MANAGER_H_
 
-#include "Binder.h"
-#include "ProxyBinder.h"
-#include "Parcel.h"
+#include <minibinder/Export.h>
+#include <minibinder/Binder.h>
+#include <minibinder/ProxyBinder.h>
+#include <minibinder/Parcel.h>
 
 #include <memory>
 #include <string>
 
 namespace minibinder {
 
-class ContextManager {
+class MINIB_API ContextManager {
   public:
     template <class Cls, class... Args> static void initialize(Args... args) {
         inst = new Cls(args...);
@@ -29,7 +30,7 @@ class ContextManager {
     static ContextManager *inst;
 };
 
-class ContextManagerProxy : public ContextManager {
+class MINIB_API ContextManagerProxy : public ContextManager {
   public:
     ContextManagerProxy() : contextManager(std::make_shared<ProxyBinder>(0)) {
     }
@@ -38,12 +39,12 @@ class ContextManagerProxy : public ContextManager {
                          std::shared_ptr<Binder> service) override {
         auto data = Parcel::builder().write(name).write(service->getRef()).build();
         auto result = contextManager->transact(0, data, 0);
-        return true;
+        return result != nullptr;
     }
 
     std::shared_ptr<Binder> getService(std::string_view name) override {
         auto data = Parcel::builder().write(name).build();
-        contextManager->transact(1, data, 0);
+        auto result = contextManager->transact(1, data, 0);
         return nullptr;
     }
 

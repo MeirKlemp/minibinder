@@ -1,10 +1,13 @@
-# minibinder userspace samples
+# minibinder C++ samples
 #
-# Each .c here builds into a standalone program linked against
-# libminibinder. The rules live in ../common.mk, so adding a sample is
-# just adding a .c file.
+# Each .cpp here builds into a standalone program of the same name, linked
+# against libminibinder. The rules live in ../common.mk, so adding a sample
+# is just adding a .cpp file.
+#
+#   make            fully static binaries (needs libstdc++-static)
+#   make STATIC=n   link libc/libstdc++ dynamically
 
 SELF_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
-MINIB_PROGRAMS := y
+MINIB_CXX_PROGRAMS := y
 include $(SELF_DIR)/../common.mk

@@ -1,0 +1,37 @@
+#include <minibinder/Binder.h>
+#include <minibinder/ContextManager.h>
+#include <minibinder/Parcel.h>
+#include <minibinder/ProcessState.h>
+
+#include <iostream>
+
+using namespace minibinder;
+
+class PongService : public Binder {
+
+    std::shared_ptr<const Parcel> transact(uint32_t code,
+                                           std::shared_ptr<const Parcel> data,
+                                           uint32_t flags) override {
+        std::cout << "PongService: transaction from ";
+        return data;
+    }
+};
+
+int main() {
+
+    ProcessState::instance().open();
+
+    auto pongService = std::make_shared<PongService>();
+
+    ContextManager::initialize<ContextManagerProxy>();
+
+    auto success =
+        ContextManager::instance().registerService("PongService", pongService);
+
+    std::cout << "PongService: registered: " << success << std::endl;
+
+    if (!success)
+        return 1;
+
+    return 0;
+}
