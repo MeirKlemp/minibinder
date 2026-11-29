@@ -7,13 +7,15 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 
 namespace minibinder {
 
 class Parcel;
 class Binder;
 
-struct BinderRef {
+struct MINIB_API BinderRef {
     std::uint64_t ref;
     std::uint32_t type;
 
@@ -23,33 +25,38 @@ struct BinderRef {
 };
 
 class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
-  public:
+
   public:
     virtual std::shared_ptr<const Parcel>
     transact(std::uint32_t code, std::shared_ptr<const Parcel> data,
              std::uint32_t flags) = 0;
 
     BinderRef getRef() const {
-        return ref;
+        return mRef;
     };
 
-    static std::shared_ptr<Binder> at(BinderRef ref) {
-        if (ref.type != MINIB_PTR)
-            return nullptr;
-        auto ptr = static_cast<std::uintptr_t>(ref.ref);
-        auto binder = reinterpret_cast<Binder *>(ptr);
-        return std::shared_ptr<Binder>(binder);
-    }
+    static std::shared_ptr<Binder> at(BinderRef ref);
 
   protected:
-    Binder()
-        : Binder(
-              { static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)),
-                MINIB_PTR }) {};
-    Binder(BinderRef ref) : ref(ref) {};
+    Binder();
+    Binder(BinderRef ref);
 
   private:
-    BinderRef ref;
+    BinderRef mRef;
+
+  private:
+    class Cache {
+      public:
+        void set(std::shared_ptr<Binder> binder);
+        std::shared_ptr<Binder> get(uint64_t ref) const;
+
+      private:
+        mutable std::mutex mMutex;
+        std::unordered_map<uint64_t, std::weak_ptr<Binder>> mCache;
+    };
+
+    static Cache mLocalsCache;
+    static Cache mHandlesCache;
 };
 
 } // namespace minibinder

@@ -2,6 +2,7 @@
 #include <minibinder/ContextManager.h>
 #include <minibinder/Parcel.h>
 #include <minibinder/ProcessState.h>
+#include <minibinder/ThreadContext.h>
 
 #include <iostream>
 
@@ -19,7 +20,7 @@ class PongService : public Binder {
 
 int main() {
 
-    ProcessState::instance().open();
+    ProcessState::instance().startThreadPool();
 
     std::shared_ptr<Binder> pongService = std::make_shared<PongService>();
 
@@ -32,6 +33,8 @@ int main() {
 
     if (!success)
         return 1;
+
+    ThreadContext::instance().enterThreadPool();
 
     return 0;
 }

@@ -1,5 +1,7 @@
 #include <minibinder/ProcessState.h>
 
+#include <minibinder/ThreadContext.h>
+
 #include <uapi/minibinder.h>
 
 #include <fcntl.h>
@@ -9,70 +11,57 @@
 
 using namespace minibinder;
 
-bool ProcessState::openAt(const char *dev) {
+ProcessState::ProcessState() {
     struct minib_get_version v;
     int fd;
     void *base;
 
     std::lock_guard lock(mMutex);
 
-    if (isOpenedLocked() && mDevPath == dev)
-        return true;
-
-    if (isOpenedLocked())
-        closeLocked();
-
-    fd = ::open(dev, O_RDWR);
+    fd = ::open("/dev/minibinder", O_RDWR);
     if (fd < 0)
-        return false;
+        throw;
 
     if (ioctl(fd, MINIB_GET_VERSION, &v) < 0) {
         ::close(fd);
-        return false;
+        throw;
     }
 
     if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version)) {
         ::close(fd);
-        return false;
+        throw;
     }
 
     base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
     if (base == MAP_FAILED) {
         ::close(fd);
-        return false;
+        throw;
     }
 
     this->mFd = fd;
-    this->mDevPath = dev;
     this->mAbiVersion = v.abi_version;
     this->mCaps = v.caps;
     this->mBase = base;
-
-    return true;
-}
-
-void ProcessState::closeLocked() {
-    if (!isOpened())
-        return;
-    ::close(mFd);
-
-    mFd = -1;
-    mDevPath = nullptr;
-    mAbiVersion = 0;
-    mCaps = 0;
-    mBase = nullptr;
-
-    mHeldBinders.clear();
 }
 
 ProcessState::~ProcessState() {
-    close();
+    mHeldBinders.clear();
+    // TODO: join threads
+    ::close(mFd);
+}
+
+void ProcessState::startThreadPool(size_t numThreads) {
+    for (size_t i = 0; i < numThreads; i++) {
+        std::thread thread([] { ThreadContext::instance().enterThreadPool(); });
+        thread.detach();
+    }
 }
 
 void ProcessState::hold(std::shared_ptr<Binder> binder) {
     std::lock_guard lock(mMutex);
     mHeldBinders.insert(binder);
 }
+
 void ProcessState::unhold(std::shared_ptr<Binder> binder) {
     std::lock_guard lock(mMutex);
     mHeldBinders.erase(binder);

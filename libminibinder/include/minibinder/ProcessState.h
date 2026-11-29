@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_set>
+#include <thread>
 
 namespace minibinder {
 
@@ -19,27 +20,17 @@ class MINIB_API ProcessState {
         return inst;
     }
 
-    inline bool open() {
-        return openAt("/dev/minibinder");
-    }
-    bool openAt(const char *dev);
-    void close() {
-        std::lock_guard lock(mMutex);
-        closeLocked();
-    }
-
-    bool isOpened() const {
-        std::lock_guard lock(mMutex);
-        return isOpenedLocked();
-    }
     int getFd() const {
         std::lock_guard lock(mMutex);
         return mFd;
     }
+
     void *getBase() const {
         std::lock_guard lock(mMutex);
         return mBase;
     }
+
+    void startThreadPool(size_t numThreads = 15);
 
     void hold(std::shared_ptr<Binder> binder);
     void unhold(std::shared_ptr<Binder> binder);
@@ -50,17 +41,11 @@ class MINIB_API ProcessState {
     ProcessState operator=(ProcessState &&) = delete;
 
   private:
-    ProcessState() = default;
+    ProcessState();
     ~ProcessState();
-
-    void closeLocked();
-    int isOpenedLocked() const {
-        return mFd >= 0;
-    }
 
     mutable std::mutex mMutex;
 
-    const char *mDevPath = nullptr;
     int mFd = -1;
     std::uint32_t mAbiVersion = 0;
     std::uint32_t mCaps = 0;

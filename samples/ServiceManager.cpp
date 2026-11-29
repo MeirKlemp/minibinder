@@ -67,10 +67,7 @@ class ContextManagerImpl : public ContextManager {
                 auto serviceRefOpt = reader.read<BinderRef>();
                 if (!serviceRefOpt)
                     return nullptr;
-                auto service =
-                    serviceRefOpt->type == MINIB_PTR
-                        ? Binder::at(serviceRefOpt.value())
-                        : std::make_shared<ProxyBinder>(serviceRefOpt->ref);
+                auto service = Binder::at(serviceRefOpt.value());
                 if (!service)
                     return nullptr;
                 bool success = ContextManager::instance().registerService(
@@ -97,9 +94,11 @@ class ContextManagerImpl : public ContextManager {
 
 int main() {
 
-    ProcessState::instance().open();
-
     ContextManager::initialize<ContextManagerImpl>();
+
+    ProcessState::instance().startThreadPool();
+
+    ThreadContext::instance().enterThreadPool();
 
     return 0;
 }
