@@ -1,5 +1,6 @@
 #include <minibinder/Parcel.h>
 
+#include <minibinder/Binder.h>
 #include <minibinder/ThreadContext.h>
 
 #include <uapi/minibinder.h>
@@ -16,25 +17,35 @@ std::shared_ptr<Parcel> Parcel::Builder::build() {
     return std::make_shared<Parcel>(std::move(mData));
 }
 
-Parcel::Builder &Parcel::Builder::write(Binder::Ref ref) {
-    // TODO lock this.
+template <> Parcel::Builder &Parcel::Builder::write(BinderRef ref) {
+    struct minib_object_ref src{ ref.ref, ref.type, 0 };
+
+    alignBuffer(MINIB_OBJECT_REF_ALIGNMENT);
+    auto r = reinterpret_cast<const char *>(&src);
+    mData->mBuffer.insert(mData->mBuffer.end(), r, r + sizeof(src));
+
     uint32_t offset = static_cast<uint32_t>(mData->mBuffer.size());
     mData->mOffsets.push_back(offset);
-    write(static_cast<__u64>(ref.ref));
-    write(static_cast<__u32>(ref.type));
-    write(static_cast<__u32>(0));
     return *this;
 }
 
-std::optional<Binder::Ref> Parcel::Reader::read() {
-    auto optRef = read<__u64>();
-    auto optType = read<__u32>();
-    auto optPad = read<__u32>();
-    if (!optPad || !optType || !optRef)
+template <>
+Parcel::Builder &Parcel::Builder::write(std::shared_ptr<Binder> binder) {
+    return write(binder->getRef());
+}
+
+template <> std::optional<BinderRef> Parcel::Reader::read() {
+    struct minib_object_ref result;
+
+    auto start = locate(sizeof(result), MINIB_OBJECT_REF_ALIGNMENT);
+    if (!start)
         return std::nullopt;
-    if (optType.value() != MINIB_HANDLE && optType.value() != MINIB_PTR)
+
+    std::memcpy(&result, mParcel->getBuffer() + *start, sizeof(result));
+    if (result.type != MINIB_HANDLE && result.type != MINIB_PTR)
         return std::nullopt;
-    return Binder::Ref{ optRef.value(), optType.value() };
+
+    return BinderRef{ result.ref, result.type };
 }
 
 Parcel::IpcDataHolder::~IpcDataHolder() {

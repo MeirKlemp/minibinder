@@ -10,7 +10,7 @@
 using namespace minibinder;
 
 std::shared_ptr<const Parcel>
-ThreadContext::transact(Binder::Ref ref, std::uint32_t code,
+ThreadContext::transact(BinderRef ref, std::uint32_t code,
                         std::shared_ptr<const Parcel> data, std::uint32_t flags) {
     struct minib_transaction_data td;
 
@@ -35,7 +35,7 @@ void ThreadContext::freeBuffer(const char *buffer) {
     talkWithDriver(false);
 }
 
-bool ThreadContext::setContextManager(Binder::Ref ref) {
+bool ThreadContext::setContextManager(BinderRef ref) {
     int fd = ProcessState::instance().getFd();
     struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
     if (ioctl(fd, MINIB_SET_CTX_MANAGER, &obj_ref) < 0)

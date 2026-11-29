@@ -64,7 +64,7 @@ class ContextManagerImpl : public ContextManager {
                 auto nameOpt = reader.read<std::string>();
                 if (!nameOpt)
                     return nullptr;
-                auto serviceRefOpt = reader.read();
+                auto serviceRefOpt = reader.read<BinderRef>();
                 if (!serviceRefOpt)
                     return nullptr;
                 auto service =

@@ -26,11 +26,11 @@ class MINIB_API ThreadContext {
         return inst;
     }
 
-    std::shared_ptr<const Parcel> transact(Binder::Ref ref, std::uint32_t code,
+    std::shared_ptr<const Parcel> transact(BinderRef ref, std::uint32_t code,
                                            std::shared_ptr<const Parcel> data,
                                            std::uint32_t flags);
     void freeBuffer(const char *buffer);
-    bool setContextManager(Binder::Ref ref);
+    bool setContextManager(BinderRef ref);
 
     ThreadContext(const ThreadContext &) = delete;
     ThreadContext operator=(const ThreadContext &) = delete;
