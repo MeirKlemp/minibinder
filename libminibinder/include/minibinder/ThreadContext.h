@@ -31,6 +31,8 @@ class MINIB_API ThreadContext {
                                            std::uint32_t flags);
     void freeBuffer(const char *buffer);
     bool setContextManager(BinderRef ref);
+    void enterThreadPool();
+    void exitThreadPool();
 
     ThreadContext(const ThreadContext &) = delete;
     ThreadContext operator=(const ThreadContext &) = delete;

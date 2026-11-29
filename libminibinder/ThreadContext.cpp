@@ -43,6 +43,24 @@ bool ThreadContext::setContextManager(BinderRef ref) {
     return true;
 }
 
+void ThreadContext::enterThreadPool() {
+    addWriteBuffer(MBC_ENTER_LOOPER, nullptr, 0);
+    while (true) {
+        if (talkWithDriver())
+            break;
+
+        auto cmd = in.readCommand();
+        if (!cmd)
+            continue;
+
+        executeCommand(*cmd);
+    }
+}
+
+void ThreadContext::exitThreadPool() {
+    addWriteBuffer(MBC_EXIT_LOOPER, nullptr, 0);
+}
+
 ThreadContext::ThreadContext()
     : out(MINIB_DEFAULT_WRITE_READ_SIZE), in(MINIB_DEFAULT_WRITE_READ_SIZE) {
 }
@@ -53,28 +71,25 @@ bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
         return false;
 
     out.writeCommand(cmd);
-    if (size) {
+    if (size)
         out.write(buffer, size);
-    }
 
     return true;
 }
 
 std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
-    std::optional<std::uint32_t> cmdOpt;
+    std::optional<std::uint32_t> cmd;
     struct minib_transaction_data td;
-    std::uint32_t cmd;
 
     while (true) {
         if (talkWithDriver())
             return nullptr;
 
-        cmdOpt = in.readCommand();
-        if (!cmdOpt.has_value())
+        cmd = in.readCommand();
+        if (!cmd)
             continue;
 
-        cmd = cmdOpt.value();
-        switch (cmd) {
+        switch (*cmd) {
         case MBR_TRANSACTION_COMPLETE: {
             break;
         }
@@ -91,7 +106,7 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
             return nullptr;
         }
         default: {
-            executeCommand(cmd);
+            executeCommand(*cmd);
             break;
         }
         }
@@ -104,7 +119,7 @@ int ThreadContext::talkWithDriver(bool doReceive) {
         .write_size = (__u32)out.getSize(),
         .write_consumed = 0,
         .write_buffer = (__aligned_u64)(std::uintptr_t)out.getBuffer(),
-        .read_size = (__u32)in.getSize(),
+        .read_size = (__u32)in.getCapacity(),
         .read_consumed = 0,
         .read_buffer = (__aligned_u64)(std::uintptr_t)in.getBuffer(),
     };
