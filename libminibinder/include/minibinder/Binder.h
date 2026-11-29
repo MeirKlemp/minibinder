@@ -11,24 +11,29 @@
 namespace minibinder {
 
 class Parcel;
+class Binder;
+
+struct BinderRef {
+    std::uint64_t ref;
+    std::uint32_t type;
+
+    BinderRef(std::uint64_t ref, std::uint32_t type) : ref(ref), type(type) {
+    }
+    BinderRef(std::shared_ptr<Binder> binder);
+};
 
 class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
   public:
-    struct Ref {
-        std::uint64_t ref;
-        std::uint32_t type;
-    };
-
   public:
     virtual std::shared_ptr<const Parcel>
     transact(std::uint32_t code, std::shared_ptr<const Parcel> data,
              std::uint32_t flags) = 0;
 
-    Ref getRef() const {
+    BinderRef getRef() const {
         return ref;
     };
 
-    static std::shared_ptr<Binder> at(Binder::Ref ref) {
+    static std::shared_ptr<Binder> at(BinderRef ref) {
         if (ref.type != MINIB_PTR)
             return nullptr;
         auto ptr = static_cast<std::uintptr_t>(ref.ref);
@@ -41,10 +46,10 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
         : Binder(
               { static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)),
                 MINIB_PTR }) {};
-    Binder(Ref ref) : ref(ref) {};
+    Binder(BinderRef ref) : ref(ref) {};
 
   private:
-    Ref ref;
+    BinderRef ref;
 };
 
 } // namespace minibinder

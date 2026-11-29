@@ -2,7 +2,6 @@
 #define LIBMINIBINDER_PARCEL_H_
 
 #include <minibinder/Export.h>
-#include <minibinder/Binder.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -15,6 +14,9 @@
 #include <vector>
 
 namespace minibinder {
+
+class Binder;
+class BinderRef;
 
 class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
   public:
@@ -85,7 +87,9 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
             return *this;
         }
 
-        Builder &write(const void *data, std::uint32_t size,
+        template <class T>
+            requires std::is_same_v<void, T>
+        Builder &write(const T *data, std::uint32_t size,
                        std::uint32_t alignment = 1) {
             write(size);
             alignBuffer(alignment);
@@ -93,19 +97,36 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
             mData->mBuffer.insert(mData->mBuffer.end(), d, d + size);
             return *this;
         }
+
         template <std::integral T>
         Builder &write(const T *data, std::uint32_t size) {
             return write(reinterpret_cast<const void *>(data), size, sizeof(T));
         }
+
         template <std::ranges::contiguous_range R>
             requires std::integral<std::ranges::range_value_t<R>>
         Builder &write(const R &r) {
-            return write(std::ranges::data(r),
+            return write(reinterpret_cast<const void *>(std::ranges::data(r)),
                          static_cast<std::uint32_t>(std::ranges::size(r)),
                          sizeof(std::ranges::range_value_t<R>));
         }
-        Builder &write(Binder::Ref ref);
-        // TODO add template: push range of binder refs.
+
+        template <class T>
+            requires std::is_same_v<BinderRef, T> ||
+                     std::is_same_v<std::shared_ptr<Binder>, T>
+        Builder &write(T ref);
+
+        template <std::ranges::contiguous_range R>
+            requires std::is_same_v<BinderRef, std::ranges::range_value_t<R>> ||
+                     std::is_same_v<std::shared_ptr<Binder>,
+                                    std::ranges::range_value_t<R>>
+        Builder &write(const R &r) {
+            write(static_cast<std::uint32_t>(std::ranges::size(r)));
+            for (auto ref : r) {
+                write(ref);
+            }
+            return *this;
+        }
 
       private:
         class DataHolder : public Parcel::DataHolder {
@@ -171,65 +192,117 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
         }
 
       private:
-        void alignPos(std::uint32_t alignment) {
-            if (alignment > 1) {
-                std::uint32_t padSize = alignment - mPos % alignment;
-                if (padSize <= mParcel->getSize() - mPos)
-                    mPos += padSize;
-            }
+        std::optional<std::size_t> locate(std::size_t n,
+                                          std::size_t alignment) const {
+            const std::size_t alignedStart = alignment - mPos % alignment;
+            const std::size_t total = mParcel->getSize();
+            if (alignedStart > total || n > total - alignedStart)
+                return std::nullopt;
+            return alignedStart;
         }
 
       public:
-        template <std::integral T> std::optional<T> read() {
-            T result;
-            alignPos(sizeof(T));
-            if (sizeof(T) > mParcel->getSize() - mPos)
+        std::optional<std::uint32_t> peekArraySize() const {
+            auto start = locate(sizeof(std::uint32_t), sizeof(std::uint32_t));
+            if (!start)
                 return std::nullopt;
-            std::memcpy(&result, mParcel->getBuffer() + mPos, sizeof(T));
-            mPos += sizeof(T);
+
+            std::uint32_t result;
+            std::memcpy(&result, mParcel->getBuffer() + *start,
+                        sizeof(std::uint32_t));
             return result;
         }
-        template <class T = bool> std::optional<T> read() {
-            auto optBool = read<std::uint8_t>();
-            if (!optBool)
+
+        template <std::integral T> std::optional<T> read() {
+            auto start = locate(sizeof(T), sizeof(T));
+            if (!start)
                 return std::nullopt;
-            if (optBool.value() > 1)
-                return std::nullopt;
-            return optBool.value();
+
+            T result;
+            if constexpr (std::is_same_v<T, bool>) {
+                std::uint8_t byte;
+                std::memcpy(&byte, mParcel->getBuffer() + *start, 1);
+                result = (byte != 0);
+            } else {
+                std::memcpy(&result, mParcel->getBuffer() + *start, sizeof(T));
+            }
+            mPos = *start + sizeof(T);
+            return result;
         }
-        std::optional<std::uint32_t> read(void *buffer, std::uint32_t capacity,
+
+        template <class T>
+            requires std::is_same_v<void, T>
+        std::optional<std::uint32_t> read(T *buffer, std::uint32_t capacity,
                                           std::uint32_t alignment = 1) {
-            auto optSize = read<std::uint32_t>();
-            if (!optSize)
-                return std::nullopt;
+            auto saved = mPos;
 
-            std::uint32_t size = optSize.value();
-            if (size > capacity)
+            auto size = read<uint32_t>();
+            if (!size || *size > capacity) {
+                mPos = saved;
                 return std::nullopt;
+            }
 
-            alignPos(alignment);
-            if (size > mParcel->getSize() - mPos)
+            auto start = locate(*size, alignment);
+            if (!start) {
+                mPos = saved;
                 return std::nullopt;
+            }
 
-            memcpy(buffer, mParcel->getBuffer() + mPos, size);
-            mPos += size;
-            return size;
+            if (*size)
+                std::memcpy(buffer, mParcel->getBuffer() + *start, *size);
+            mPos = *start + *size;
+            return *size;
         }
+
         template <std::integral T>
-        std::optional<std::uint32_t> read(T *buffer, std::uint32_t capacity) {
-            return read(reinterpret_cast<void *>(buffer), capacity, sizeof(T));
+        std::optional<std::uint32_t> read(T *buffer, std::uint32_t maxCount) {
+            auto bytes =
+                read(static_cast<void *>(buffer), maxCount * sizeof(T), sizeof(T));
+            if (!bytes)
+                return std::nullopt;
+            return *bytes / sizeof(T);
         }
+
         template <std::ranges::contiguous_range R>
             requires std::integral<std::ranges::range_value_t<R>>
         std::optional<R> read() {
-            R result;
-            auto size = read(std::ranges::data(result),
-                             sizeof(std::ranges::range_value_t<R>));
-            if (size)
+            using V = std::ranges::range_value_t<R>;
+
+            auto saved = mPos;
+
+            auto bytes = read<uint32_t>();
+            if (!bytes || *bytes % sizeof(V) != 0) {
+                mPos = saved;
+                return std::nullopt;
+            }
+
+            auto start = locate(*bytes, sizeof(V));
+            if (!start) {
+                mPos = saved;
+                return std::nullopt;
+            }
+
+            if constexpr (requires { std::tuple_size<R>::value; }) {
+                R result{};
+                if (!read<V>(std::ranges::data(result), std::ranges::size(result)))
+                    return std::nullopt;
                 return result;
-            return std::nullopt;
+            } else {
+                R result;
+                result.resize(*bytes / sizeof(V));
+                if (*bytes)
+                    std::memcpy(std::ranges::data(result),
+                                mParcel->getBuffer() + *start, *bytes);
+                mPos = *start + *bytes;
+                return result;
+            }
         }
-        std::optional<Binder::Ref> read();
+
+        template <class T>
+            requires std::is_same_v<BinderRef, T>
+        std::optional<T> read();
+
+        // TODO: Read range of binder refs
 
       private:
         std::shared_ptr<const Parcel> mParcel;

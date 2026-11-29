@@ -21,7 +21,7 @@ int main() {
 
     ProcessState::instance().open();
 
-    auto pongService = std::make_shared<PongService>();
+    std::shared_ptr<Binder> pongService = std::make_shared<PongService>();
 
     ContextManager::initialize<ContextManagerProxy>();
 
