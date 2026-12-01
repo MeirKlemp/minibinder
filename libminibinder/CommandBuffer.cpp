@@ -1,8 +1,9 @@
 #include <minibinder/CommandBuffer.h>
 
 #include <cstring>
+#include <format>
 
-using namespace minibinder;
+namespace minibinder {
 
 std::uint32_t CommandBuffer::read(void *dest, std::uint32_t size) {
     if (!canRead(size))
@@ -15,7 +16,7 @@ std::uint32_t CommandBuffer::read(void *dest, std::uint32_t size) {
 bool CommandBuffer::write(const void *src, std::uint32_t size) {
     if (!canWrite(size))
         return false;
-    std::memcpy(&mBuffer[mPos], src, size);
+    std::memcpy(&mBuffer[mEnd], src, size);
     mEnd += size;
     return true;
 }
@@ -28,3 +29,11 @@ bool CommandBuffer::setBuffer(const void *src, std::uint32_t size) {
     mEnd = size;
     return true;
 }
+
+std::ostream &operator<<(std::ostream &os, const CommandBuffer &buffer) {
+    for (uint32_t i = buffer.mPos; i < buffer.mEnd; i++)
+        os << std::format("{:02x} ", static_cast<unsigned char>(buffer.mBuffer[i]));
+    return os;
+}
+
+} // namespace minibinder

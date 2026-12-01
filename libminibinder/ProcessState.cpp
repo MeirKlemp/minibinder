@@ -9,7 +9,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-using namespace minibinder;
+namespace minibinder {
 
 ProcessState::ProcessState() {
     struct minib_get_version v;
@@ -66,3 +66,5 @@ void ProcessState::unhold(std::shared_ptr<Binder> binder) {
     std::lock_guard lock(mMutex);
     mHeldBinders.erase(binder);
 }
+
+} // namespace minibinder

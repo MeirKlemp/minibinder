@@ -32,24 +32,24 @@ class MINIB_API ContextManager {
 
 class MINIB_API ContextManagerProxy : public ContextManager {
   public:
-    ContextManagerProxy() : contextManager(std::make_shared<ProxyBinder>(0)) {
+    ContextManagerProxy() : mContextBinder(Binder::create<ProxyBinder>(0)) {
     }
 
     bool registerService(std::string_view name,
                          std::shared_ptr<Binder> service) override {
         auto data = Parcel::builder().write(name).write(service->getRef()).build();
-        auto result = contextManager->transact(0, data, 0);
+        auto result = mContextBinder->transact(0, data, 0);
         return result != nullptr;
     }
 
     std::shared_ptr<Binder> getService(std::string_view name) override {
         auto data = Parcel::builder().write(name).build();
-        auto result = contextManager->transact(1, data, 0);
+        auto result = mContextBinder->transact(1, data, 0);
         return nullptr;
     }
 
   private:
-    std::shared_ptr<Binder> contextManager;
+    std::shared_ptr<Binder> mContextBinder;
 };
 
 }; // namespace minibinder

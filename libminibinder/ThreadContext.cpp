@@ -7,7 +7,7 @@
 #include <sys/ioctl.h>
 #include <climits>
 
-using namespace minibinder;
+namespace minibinder {
 
 std::shared_ptr<const Parcel>
 ThreadContext::transact(BinderRef ref, std::uint32_t code,
@@ -49,7 +49,7 @@ void ThreadContext::enterThreadPool() {
         if (talkWithDriver())
             break;
 
-        auto cmd = in.readCommand();
+        auto cmd = mIn.readCommand();
         if (!cmd)
             continue;
 
@@ -62,17 +62,17 @@ void ThreadContext::exitThreadPool() {
 }
 
 ThreadContext::ThreadContext()
-    : out(MINIB_DEFAULT_WRITE_READ_SIZE), in(MINIB_DEFAULT_WRITE_READ_SIZE) {
+    : mOut(MINIB_DEFAULT_WRITE_READ_SIZE), mIn(MINIB_DEFAULT_WRITE_READ_SIZE) {
 }
 
 bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
                                    std::size_t size) {
-    if (!out.canWrite(sizeof(cmd) + size))
+    if (!mOut.canWrite(sizeof(cmd) + size))
         return false;
 
-    out.writeCommand(cmd);
+    mOut.writeCommand(cmd);
     if (size)
-        out.write(buffer, size);
+        mOut.write(buffer, size);
 
     return true;
 }
@@ -85,7 +85,7 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
         if (talkWithDriver())
             return nullptr;
 
-        cmd = in.readCommand();
+        cmd = mIn.readCommand();
         if (!cmd)
             continue;
 
@@ -94,7 +94,7 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
             break;
         }
         case MBR_REPLY: {
-            if (in.read(&td, sizeof(td)) != sizeof(td))
+            if (mIn.read(&td, sizeof(td)) != sizeof(td))
                 return nullptr; // TODO fatal error.
             return td.size ? Parcel::fromIPC(
                                  reinterpret_cast<void *>(td.buffer), td.size,
@@ -116,26 +116,26 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
 int ThreadContext::talkWithDriver(bool doReceive) {
     int fd = ProcessState::instance().getFd();
     struct minib_write_read wr = {
-        .write_size = (__u32)out.getSize(),
+        .write_size = (__u32)mOut.getSize(),
         .write_consumed = 0,
-        .write_buffer = (__aligned_u64)(std::uintptr_t)out.getBuffer(),
-        .read_size = (__u32)in.getCapacity(),
+        .write_buffer = (__aligned_u64)(std::uintptr_t)mOut.getBuffer(),
+        .read_size = (__u32)mIn.getCapacity(),
         .read_consumed = 0,
-        .read_buffer = (__aligned_u64)(std::uintptr_t)in.getBuffer(),
+        .read_buffer = (__aligned_u64)(std::uintptr_t)mIn.getBuffer(),
     };
 
-    if (!doReceive || in.getSize())
+    if (!doReceive || mIn.getSize())
         wr.read_size = 0;
     if (!wr.write_size && !wr.read_size)
         return 0;
 
-    out.setEndPosition(0);
-    in.setEndPosition(0);
+    mOut.setEndPosition(0);
+    mIn.setEndPosition(0);
 
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
         return -errno;
 
-    in.setEndPosition(wr.read_consumed);
+    mIn.setEndPosition(wr.read_consumed);
     return 0;
 }
 
@@ -144,13 +144,13 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     ProcessState &processState = ProcessState::instance();
     std::uint32_t cmdSize = _IOC_SIZE(cmd);
 
-    if (!in.canRead(cmdSize))
+    if (!mIn.canRead(cmdSize))
         return;
 
     switch (cmd) {
     case MBR_TRANSACTION: {
         struct minib_transaction_data td;
-        if (in.read(&td, sizeof(td)) != sizeof(td))
+        if (mIn.read(&td, sizeof(td)) != sizeof(td))
             return;
         auto binder = Binder::at({ td.target.ref, td.target.type });
         if (!binder)
@@ -167,7 +167,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     }
     case MBR_ACQUIRE: {
         struct minib_object_ref ref;
-        if (in.read(&ref, sizeof(ref)) != sizeof(ref))
+        if (mIn.read(&ref, sizeof(ref)) != sizeof(ref))
             return;
         auto binder = Binder::at({ ref.ref, ref.type });
         if (!binder)
@@ -181,7 +181,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     }
     case MBR_RELEASE: {
         struct minib_object_ref ref;
-        if (in.read(&ref, sizeof(ref)) != sizeof(ref))
+        if (mIn.read(&ref, sizeof(ref)) != sizeof(ref))
             return;
         auto binder = Binder::at({ ref.ref, ref.type });
         if (!binder)
@@ -214,3 +214,5 @@ bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
         return false;
     return true;
 }
+
+} // namespace minibinder

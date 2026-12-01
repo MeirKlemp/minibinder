@@ -22,7 +22,7 @@ int main() {
 
     ProcessState::instance().startThreadPool();
 
-    std::shared_ptr<Binder> pongService = std::make_shared<PongService>();
+    std::shared_ptr<Binder> pongService = Binder::create<PongService>();
 
     ContextManager::initialize<ContextManagerProxy>();
 

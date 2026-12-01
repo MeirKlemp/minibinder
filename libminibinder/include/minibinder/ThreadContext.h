@@ -49,8 +49,8 @@ class MINIB_API ThreadContext {
     bool replyTransaction(std::shared_ptr<const Parcel> reply);
 
   private:
-    CommandBuffer out;
-    CommandBuffer in;
+    CommandBuffer mOut;
+    CommandBuffer mIn;
 };
 
 } // namespace minibinder

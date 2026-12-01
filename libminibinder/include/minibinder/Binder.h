@@ -25,7 +25,6 @@ struct MINIB_API BinderRef {
 };
 
 class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
-
   public:
     virtual std::shared_ptr<const Parcel>
     transact(std::uint32_t code, std::shared_ptr<const Parcel> data,
@@ -37,9 +36,24 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
 
     static std::shared_ptr<Binder> at(BinderRef ref);
 
+    template <class T, class... Args>
+        requires std::is_base_of_v<Binder, T>
+    static std::shared_ptr<T> create(Args &&...args);
+
+    Binder(const Binder &) = delete;
+    Binder &operator=(const Binder &) = delete;
+
+    class Keyed;
+
   protected:
+    class Key {
+        friend class Binder;
+        explicit Key() = default;
+    };
+
     Binder();
     Binder(BinderRef ref);
+    virtual void init() {};
 
   private:
     BinderRef mRef;
@@ -57,7 +71,43 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
 
     static Cache mLocalsCache;
     static Cache mHandlesCache;
+
+    static void saveInCache(std::shared_ptr<Binder> binder);
+
+  private:
+    struct Token {};
+    virtual void must_be_created_via_Binder_create(Token) = 0;
+
+    template <class T> struct Sealed final : T {
+        using T::T;
+        void must_be_created_via_Binder_create(Token) override {
+        }
+    };
 };
+
+class Binder::Keyed : public Binder {
+    void must_be_created_via_Binder_create(Token) final {
+    }
+
+  protected:
+    explicit Keyed(Key) {
+    }
+    explicit Keyed(Key, BinderRef ref) : Binder(ref) {
+    }
+};
+
+template <class T, class... Args>
+    requires std::is_base_of_v<Binder, T>
+std::shared_ptr<T> Binder::create(Args &&...args) {
+    std::shared_ptr<T> p;
+    if constexpr (std::is_base_of_v<Keyed, T>)
+        p = std::make_shared<T>(Key{}, std::forward<Args>(args)...);
+    else
+        p = std::make_shared<Sealed<T>>(std::forward<Args>(args)...);
+    saveInCache(p);
+    static_cast<Binder &>(*p).init();
+    return p;
+}
 
 } // namespace minibinder
 

@@ -46,13 +46,12 @@ class ContextManagerImpl : public ContextManager {
 
   private:
     std::shared_ptr<ContextManagerBinder> mBinder =
-        std::make_shared<ContextManagerBinder>();
+        Binder::create<ContextManagerBinder>();
     std::mutex mMutex;
     std::unordered_map<std::string, std::shared_ptr<Binder>> mBinders;
 
   private:
     class ContextManagerBinder : public Binder {
-
         std::shared_ptr<const Parcel> transact(uint32_t code,
                                                std::shared_ptr<const Parcel> data,
                                                uint32_t flags) override {
