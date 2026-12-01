@@ -4,6 +4,7 @@
 #include <minibinder/Export.h>
 
 #include <cstdint>
+#include <iostream>
 #include <optional>
 #include <vector>
 
@@ -44,7 +45,7 @@ class MINIB_API CommandBuffer {
         return size <= mEnd - mPos;
     }
     bool canWrite(std::uint32_t size = 1) const {
-        return size <= mCapacity - mPos;
+        return size <= mCapacity - mEnd;
     }
     std::uint32_t getCapacity() const {
         return mCapacity;
@@ -52,6 +53,8 @@ class MINIB_API CommandBuffer {
     std::uint32_t getSize() const {
         return mEnd - mPos;
     }
+
+    friend std::ostream &operator<<(std::ostream &os, const CommandBuffer &buffer);
 
   private:
     std::uint32_t mCapacity;

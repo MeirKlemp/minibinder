@@ -5,7 +5,7 @@
 
 #include <uapi/minibinder.h>
 
-using namespace minibinder;
+namespace minibinder {
 
 std::shared_ptr<Parcel> Parcel::fromIPC(void *buffer, uint32_t size,
                                         uint32_t *offsets, uint32_t offsetsSize) {
@@ -51,3 +51,5 @@ template <> std::optional<BinderRef> Parcel::Reader::read() {
 Parcel::IpcDataHolder::~IpcDataHolder() {
     ThreadContext::instance().freeBuffer(mBuffer);
 }
+
+} // namespace minibinder
