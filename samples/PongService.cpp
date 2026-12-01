@@ -24,8 +24,6 @@ int main() {
 
     std::shared_ptr<Binder> pongService = Binder::create<PongService>();
 
-    ContextManager::initialize<ContextManagerProxy>();
-
     auto success =
         ContextManager::instance().registerService("PongService", pongService);
 

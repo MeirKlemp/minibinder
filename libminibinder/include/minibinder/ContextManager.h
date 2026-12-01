@@ -6,28 +6,39 @@
 #include <minibinder/ProxyBinder.h>
 #include <minibinder/Parcel.h>
 
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 
 namespace minibinder {
 
 class MINIB_API ContextManager {
   public:
-    template <class Cls, class... Args> static void initialize(Args... args) {
-        inst = new Cls(args...);
+    template <std::derived_from<ContextManager> Cls, class... Args>
+    static void initialize(Args &&...args) {
+        auto temp = std::make_unique<Cls>(std::forward<Args>(args)...);
+        {
+            std::lock_guard lock(gMutex);
+            if (!gInstance.load(std::memory_order_relaxed)) {
+                gInstance.store(temp.release(), std::memory_order_release);
+                return;
+            }
+        }
+        throw std::logic_error("ContextManager already initialized");
     }
-    // Must call initialize before calling this.
-    static ContextManager &instance() {
-        // Throwing an exception if not initialized first.
-        return *inst;
-    }
+
+    // If called before initialized, initialize ContextManagerProxy.
+    static ContextManager &instance();
 
     virtual bool registerService(std::string_view name,
                                  std::shared_ptr<Binder> service) = 0;
     virtual std::shared_ptr<Binder> getService(std::string_view name) = 0;
 
   private:
-    static ContextManager *inst;
+    static inline std::mutex gMutex;
+    static inline std::atomic<ContextManager *> gInstance;
 };
 
 class MINIB_API ContextManagerProxy : public ContextManager {
