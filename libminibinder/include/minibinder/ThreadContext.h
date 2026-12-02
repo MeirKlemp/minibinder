@@ -47,10 +47,13 @@ class MINIB_API ThreadContext {
     int talkWithDriver(bool doRecieve = true);
     void executeCommand(std::uint32_t cmd);
     bool replyTransaction(std::shared_ptr<const Parcel> reply);
+    void loadErrorReason();
 
   private:
     CommandBuffer mOut;
     CommandBuffer mIn;
+
+    int mError;
 };
 
 } // namespace minibinder

@@ -19,11 +19,9 @@ class PongService : public Binder {
 };
 
 int main() {
-
     ProcessState::instance().startThreadPool();
 
     std::shared_ptr<Binder> pongService = Binder::create<PongService>();
-
     auto success =
         ContextManager::instance().registerService("PongService", pongService);
 

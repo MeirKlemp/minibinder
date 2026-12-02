@@ -9,6 +9,16 @@
 
 namespace minibinder {
 
+static std::shared_ptr<const Parcel>
+createIpcParcel(struct minib_transaction_data &td) {
+    if (!td.size)
+        return nullptr;
+    char *base = reinterpret_cast<char *>(ProcessState::instance().getBase());
+    return Parcel::fromIPC(reinterpret_cast<void *>(base + td.buffer), td.size,
+                           reinterpret_cast<std::uint32_t *>(base + td.offsets),
+                           td.nr_offsets);
+}
+
 std::shared_ptr<const Parcel>
 ThreadContext::transact(BinderRef ref, std::uint32_t code,
                         std::shared_ptr<const Parcel> data, std::uint32_t flags) {
@@ -96,13 +106,11 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
         case MBR_REPLY: {
             if (mIn.read(&td, sizeof(td)) != sizeof(td))
                 return nullptr; // TODO fatal error.
-            return td.size ? Parcel::fromIPC(
-                                 reinterpret_cast<void *>(td.buffer), td.size,
-                                 reinterpret_cast<std::uint32_t *>(td.offsets),
-                                 td.nr_offsets)
-                           : nullptr;
+            return createIpcParcel(td);
         }
+        case MBR_DEAD_REPLY:
         case MBR_FAILED_REPLY: {
+            loadErrorReason();
             return nullptr;
         }
         default: {
@@ -155,11 +163,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         auto binder = Binder::at({ td.target.ref, td.target.type });
         if (!binder)
             return;
-        auto data =
-            td.size ? Parcel::fromIPC(reinterpret_cast<void *>(td.buffer), td.size,
-                                      reinterpret_cast<std::uint32_t *>(td.offsets),
-                                      td.nr_offsets)
-                    : nullptr;
+        auto data = createIpcParcel(td);
         auto reply = binder->transact(td.code, data, td.flags);
         if (!replyTransaction(reply))
             return;
@@ -213,6 +217,15 @@ bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
     if (talkWithDriver(false))
         return false;
     return true;
+}
+
+void ThreadContext::loadErrorReason() {
+    int fd = ProcessState::instance().getFd();
+    int err = 0;
+    mError = 0;
+    if (ioctl(fd, MINIB_GET_EXTENDED_ERROR, &err) < 0)
+        return;
+    mError = err;
 }
 
 } // namespace minibinder
