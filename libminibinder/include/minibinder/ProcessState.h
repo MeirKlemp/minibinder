@@ -21,12 +21,10 @@ class MINIB_API ProcessState {
     }
 
     int getFd() const {
-        std::lock_guard lock(mMutex);
         return mFd;
     }
 
     void *getBase() const {
-        std::lock_guard lock(mMutex);
         return mBase;
     }
 

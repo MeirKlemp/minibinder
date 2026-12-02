@@ -5,6 +5,8 @@
 
 #include <uapi/minibinder.h>
 
+#include <format>
+
 namespace minibinder {
 
 std::shared_ptr<Parcel> Parcel::fromIPC(void *buffer, uint32_t size,
@@ -21,10 +23,10 @@ template <> Parcel::Builder &Parcel::Builder::write(BinderRef ref) {
     struct minib_object_ref src{ ref.ref, ref.type, 0 };
 
     alignBuffer(MINIB_OBJECT_REF_ALIGNMENT);
-    auto r = reinterpret_cast<const char *>(&src);
-    mData->mBuffer.insert(mData->mBuffer.end(), r, r + sizeof(src));
-
     uint32_t offset = static_cast<uint32_t>(mData->mBuffer.size());
+    auto r = reinterpret_cast<const char *>(&src);
+
+    mData->mBuffer.insert(mData->mBuffer.end(), r, r + sizeof(src));
     mData->mOffsets.push_back(offset);
     return *this;
 }
@@ -50,6 +52,13 @@ template <> std::optional<BinderRef> Parcel::Reader::read() {
 
 Parcel::IpcDataHolder::~IpcDataHolder() {
     ThreadContext::instance().freeBuffer(mBuffer);
+}
+
+std::ostream &operator<<(std::ostream &os, const Parcel &parcel) {
+    auto buffer = parcel.getBuffer();
+    for (uint32_t i = 0; i < parcel.getSize(); i++)
+        os << std::format("{:02x} ", static_cast<unsigned char>(buffer[i]));
+    return os;
 }
 
 } // namespace minibinder

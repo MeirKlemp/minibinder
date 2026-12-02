@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <ranges>
 #include <optional>
@@ -61,6 +62,8 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
     Parcel(Parcel &&) = delete;
     Parcel operator=(Parcel &&) = delete;
 
+    friend std::ostream &operator<<(std::ostream &os, const Parcel &parcel);
+
   private:
     std::unique_ptr<DataHolder> mData;
 
@@ -71,10 +74,14 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
         std::shared_ptr<Parcel> build();
 
       private:
+        static std::size_t alignUp(std::size_t pos, std::size_t alignment) {
+            return (pos + alignment - 1) / alignment * alignment;
+        }
+
         void alignBuffer(std::uint32_t alignment) {
             if (alignment > 1) {
-                std::uint32_t padSize =
-                    alignment - mData->mBuffer.size() % alignment;
+                std::uint32_t padSize = alignUp(mData->mBuffer.size(), alignment) -
+                                        mData->mBuffer.size();
                 mData->mBuffer.insert(mData->mBuffer.end(), padSize, '\0');
             }
         }
@@ -192,13 +199,17 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
         }
 
       private:
+        static std::size_t alignUp(std::size_t pos, std::size_t alignment) {
+            return (pos + alignment - 1) / alignment * alignment;
+        }
+
         std::optional<std::size_t> locate(std::size_t n,
                                           std::size_t alignment) const {
-            const std::size_t alignedStart = alignment - mPos % alignment;
+            const std::size_t start = alignUp(mPos, alignment);
             const std::size_t total = mParcel->getSize();
-            if (alignedStart > total || n > total - alignedStart)
+            if (start > total || n > total - start)
                 return std::nullopt;
-            return alignedStart;
+            return start;
         }
 
       public:

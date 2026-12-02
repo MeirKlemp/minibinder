@@ -56,7 +56,12 @@ class MINIB_API ContextManagerProxy : public ContextManager {
     std::shared_ptr<Binder> getService(std::string_view name) override {
         auto data = Parcel::builder().write(name).build();
         auto result = mContextBinder->transact(1, data, 0);
-        return nullptr;
+        if (!result)
+            return nullptr;
+        auto serviceRef = result->reader().read<BinderRef>();
+        if (!serviceRef)
+            return nullptr;
+        return Binder::at(*serviceRef);
     }
 
   private:
