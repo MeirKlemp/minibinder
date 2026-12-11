@@ -347,7 +347,7 @@ static void minib_print_procs(struct seq_file *s)
 				seq_puts(s, " alive");
 			else
 				seq_puts(s, " dead");
-			if (p == ctx_manager_obj->proc)
+			if (ctx_manager_obj && p == ctx_manager_obj->proc)
 				seq_puts(s, " ctx");
 			seq_printf(s, " ref=%u\n", kref_read(&p->refcount));
 
