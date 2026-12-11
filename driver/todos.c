@@ -93,7 +93,7 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 	todo->cmd = cmd;
 	todo->errno = errno;
 	todo->transaction = minib_get_transaction(t);
-	todo->obj = obj;
+	todo->obj = minib_get_object(obj);
 	todo->free_on_release = free_on_release;
 	INIT_LIST_HEAD(&todo->node);
 }
@@ -101,14 +101,17 @@ void minib_init_todo(struct minib_todo *todo, u32 cmd, int errno,
 void minib_release_todo(struct minib_todo *todo)
 {
 	struct minib_transaction *t;
+	struct minib_object *obj;
 
 	if (!todo)
 		return;
 
 	t = todo->transaction;
+	obj = todo->obj;
 
 	if (todo->free_on_release)
 		kmem_cache_free(minib_context.todos_cache, todo);
 
 	minib_put_transaction(t);
+	minib_put_object_mutex(obj);
 }

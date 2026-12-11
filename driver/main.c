@@ -1896,6 +1896,7 @@ static void minib_release_todo_with_transaction(struct minib_todo *todo)
 	minib_release_todo(todo);
 }
 
+// Try moving the todo into the proc todo, and otherwise release the todo.
 static void minib_release_todo_with_object(struct minib_todo *todo,
 					   struct minib_todos_queue *todos)
 {
@@ -2294,7 +2295,7 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	struct minib_todos_queue *todos;
 	bool acquire = false;
 	bool release_obj = true;
-	int result = 0;
+	int err = 0;
 
 	*out_size = 0;
 
@@ -2328,9 +2329,9 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 	if (!cmd)
 		goto out;
 
-	result = minib_do_cmd_work(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
-				   out_size);
-	if (result)
+	err = minib_do_cmd_work(rbuf, size, cmd, &obj_ref, sizeof(obj_ref),
+				out_size);
+	if (err)
 		goto undo;
 
 	if (cmd == MBR_ACQUIRE)
@@ -2340,7 +2341,7 @@ static int minib_do_object_work(struct minib_thread *thread, u32 cmd,
 
 out:
 	minib_put_object_mutex(obj);
-	return result;
+	return 0;
 undo:
 	scoped_guard(spinlock, &obj->acquire_lock)
 	{
@@ -2357,7 +2358,7 @@ undo:
 	}
 	if (release_obj)
 		minib_put_object_mutex(obj);
-	return result;
+	return err;
 }
 
 static int minib_do_work(struct minib_thread *thread,
@@ -2366,32 +2367,35 @@ static int minib_do_work(struct minib_thread *thread,
 {
 	struct minib_todo *todo = NULL;
 	u32 s = 0, wrote = 0;
-	int result = 0;
-	bool is_transaction = false, enqueue_back = false;
+	int err = 0;
+	bool is_transaction = false, is_object = false, enqueue_back = false;
 
 	while (s < size) {
 		todo = minib_todos_dequeue(todos);
 		if (!todo)
 			break;
 
+		is_transaction = false;
+		is_object = false;
+		enqueue_back = false;
+
 		if (todo->transaction) {
-			result = minib_do_transaction_work(thread, todo->cmd,
-							   todo->transaction,
-							   rbuf, size, &wrote);
+			err = minib_do_transaction_work(thread, todo->cmd,
+							todo->transaction, rbuf,
+							size, &wrote);
 			is_transaction = true;
 			enqueue_back = true;
 		} else if (todo->obj) {
-			result = minib_do_object_work(thread, todo->cmd,
-						      todo->obj, rbuf, size,
-						      &wrote);
-			enqueue_back = false;
+			err = minib_do_object_work(thread, todo->cmd, todo->obj,
+						   rbuf, size, &wrote);
+			is_object = true;
 		} else {
-			result = minib_do_cmd_work(rbuf, size, todo->cmd, NULL,
-						   0, &wrote);
+			err = minib_do_cmd_work(rbuf, size, todo->cmd, NULL, 0,
+						&wrote);
 			enqueue_back = true;
 		}
 
-		if (result)
+		if (err)
 			goto undo;
 
 		s += wrote;
@@ -2408,8 +2412,8 @@ static int minib_do_work(struct minib_thread *thread,
 
 undo:
 	// No space in user buffer is ok.
-	if (result == -ENOSPC)
-		result = 0;
+	if (err == -ENOSPC)
+		err = 0;
 	if (enqueue_back) {
 		if (minib_todos_enqueue_first(todos, todo)) {
 			if (is_transaction)
@@ -2418,8 +2422,10 @@ undo:
 				minib_release_todo(todo);
 		}
 	}
+	if (is_object)
+		minib_release_todo(todo);
 	*out_size = s;
-	return result;
+	return err;
 }
 
 static int minib_read(struct minib_thread *thread, struct minib_write_read *wr)
