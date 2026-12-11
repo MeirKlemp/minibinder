@@ -2,7 +2,6 @@
 #include <minibinder/ContextManager.h>
 #include <minibinder/Parcel.h>
 #include <minibinder/ProcessState.h>
-#include <minibinder/ProxyBinder.h>
 #include <minibinder/ThreadContext.h>
 
 #include <iostream>
@@ -60,29 +59,25 @@ class ContextManagerImpl : public ContextManager {
             switch (code) {
             case 0: {
                 auto reader = data->reader();
-                auto nameOpt = reader.read<std::string>();
-                if (!nameOpt)
+                auto name = reader.read<std::string>();
+                if (!name)
                     return nullptr;
-                auto serviceRefOpt = reader.read<BinderRef>();
-                if (!serviceRefOpt)
-                    return nullptr;
-                auto service = Binder::at(serviceRefOpt.value());
+                auto service = reader.read<Binder>();
                 if (!service)
                     return nullptr;
-                bool success = ContextManager::instance().registerService(
-                    nameOpt.value(), service);
+                bool success =
+                    ContextManager::instance().registerService(*name, *service);
                 return Parcel::builder().write(success).build();
             }
             case 1: {
                 auto reader = data->reader();
-                auto nameOpt = reader.read<std::string>();
-                if (!nameOpt)
+                auto name = reader.read<std::string>();
+                if (!name)
                     return nullptr;
-                auto service =
-                    ContextManager::instance().getService(nameOpt.value());
+                auto service = ContextManager::instance().getService(*name);
                 if (!service)
                     return nullptr;
-                return Parcel::builder().write(service->getRef()).build();
+                return Parcel::builder().write(service).build();
             }
             default: return nullptr;
             }

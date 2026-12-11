@@ -28,12 +28,8 @@ template <> Parcel::Builder &Parcel::Builder::write(BinderRef ref) {
 
     mData->mBuffer.insert(mData->mBuffer.end(), r, r + sizeof(src));
     mData->mOffsets.push_back(offset);
+    mData->mBinders.push_back(Binder::at(ref));
     return *this;
-}
-
-template <>
-Parcel::Builder &Parcel::Builder::write(std::shared_ptr<Binder> binder) {
-    return write(binder->getRef());
 }
 
 template <> std::optional<BinderRef> Parcel::Reader::read() {
@@ -48,6 +44,13 @@ template <> std::optional<BinderRef> Parcel::Reader::read() {
         return std::nullopt;
 
     return BinderRef{ result.ref, result.type };
+}
+
+template <> std::optional<std::shared_ptr<Binder>> Parcel::Reader::read() {
+    auto ref = read<BinderRef>();
+    if (!ref)
+        return std::nullopt;
+    return Binder::at(*ref);
 }
 
 Parcel::IpcDataHolder::~IpcDataHolder() {

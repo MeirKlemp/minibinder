@@ -118,10 +118,12 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
                          sizeof(std::ranges::range_value_t<R>));
         }
 
-        template <class T>
-            requires std::is_same_v<BinderRef, T> ||
-                     std::is_same_v<std::shared_ptr<Binder>, T>
-        Builder &write(T ref);
+        template <std::same_as<BinderRef> T> Builder &write(T ref);
+
+        template <std::derived_from<Binder> T>
+        Builder &write(std::shared_ptr<T> binder) {
+            return write(binder->getRef());
+        }
 
         template <std::ranges::contiguous_range R>
             requires std::is_same_v<BinderRef, std::ranges::range_value_t<R>> ||
@@ -153,6 +155,7 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
 
             std::vector<char> mBuffer;
             std::vector<std::uint32_t> mOffsets;
+            std::vector<std::shared_ptr<Binder>> mBinders;
         };
 
       private:
@@ -309,9 +312,9 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
             }
         }
 
-        template <class T>
-            requires std::is_same_v<BinderRef, T>
-        std::optional<T> read();
+        template <std::same_as<BinderRef> T> std::optional<T> read();
+
+        template <std::same_as<Binder> T> std::optional<std::shared_ptr<T>> read();
 
         // TODO: Read range of binder refs
 

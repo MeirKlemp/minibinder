@@ -2,9 +2,15 @@
 
 #include <minibinder/ThreadContext.h>
 
-#include <string.h>
-
 namespace minibinder {
+
+void ProxyBinder::init() {
+    ThreadContext::instance().acquireBinder(getRef());
+}
+
+ProxyBinder::~ProxyBinder() {
+    ThreadContext::instance().releaseBinder(getRef());
+}
 
 std::shared_ptr<const Parcel>
 ProxyBinder::transact(uint32_t code, std::shared_ptr<const Parcel> data,
