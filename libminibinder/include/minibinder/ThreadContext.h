@@ -30,6 +30,8 @@ class MINIB_API ThreadContext {
                                            std::shared_ptr<const Parcel> data,
                                            std::uint32_t flags);
     void freeBuffer(const char *buffer);
+    void acquireBinder(BinderRef ref);
+    void releaseBinder(BinderRef ref);
     bool setContextManager(BinderRef ref);
     void enterThreadPool();
     void exitThreadPool();

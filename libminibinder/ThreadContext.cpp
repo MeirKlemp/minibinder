@@ -45,6 +45,18 @@ void ThreadContext::freeBuffer(const char *buffer) {
     talkWithDriver(false);
 }
 
+void ThreadContext::acquireBinder(BinderRef ref) {
+    struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
+    addWriteBuffer(MBC_ACQUIRE, &obj_ref, sizeof(obj_ref));
+    talkWithDriver(false);
+}
+
+void ThreadContext::releaseBinder(BinderRef ref) {
+    struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
+    addWriteBuffer(MBC_RELEASE, &obj_ref, sizeof(obj_ref));
+    talkWithDriver(false);
+}
+
 bool ThreadContext::setContextManager(BinderRef ref) {
     int fd = ProcessState::instance().getFd();
     struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
