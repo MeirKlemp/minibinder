@@ -2010,13 +2010,31 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 	return err;
 }
 
+static void minib_err_acquire_release(struct minib_thread *thread, bool acquire,
+				      const struct minib_object_ref *obj_ref,
+				      int err)
+{
+	const char *action = acquire ? "acquire" : "release";
+
+	switch (err) {
+	case -EINVAL:
+		pr_err("minib_%s: Thread %u tried to %s non-existing object\n",
+		       action, pid_nr(thread->tid), action);
+		break;
+	case -ERANGE:
+		pr_err("minib_%s: Thread %u overflowed ref count of handle %llu\n",
+		       action, pid_nr(thread->tid), obj_ref->ref);
+		break;
+	}
+}
+
 static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 				 bool acquire)
 {
 	struct minib_object_ref obj_ref;
 	struct minib_object *obj = NULL;
 	struct minib_handle *handle = NULL;
-	int result = 0;
+	int err = 0;
 
 	if (copy_from_user(&obj_ref, buf, sizeof(obj_ref)))
 		return -EFAULT;
@@ -2027,39 +2045,45 @@ static int minib_acquire_release(struct minib_thread *thread, void __user *buf,
 		{
 			obj = minib_find_object(&thread->proc->objects,
 						obj_ref.ref);
-			if (!obj || !minib_object_is_alive(obj))
-				return -EINVAL;
+			if (!obj || !minib_object_is_alive(obj)) {
+				err = -EINVAL;
+				goto out;
+			}
 			minib_get_object(obj);
 		}
 		if (acquire)
-			result = minib_object_self_ref_inc(obj, NULL);
+			err = minib_object_self_ref_inc(obj, NULL);
 		else
-			result = minib_object_self_ref_dec(obj, NULL);
+			err = minib_object_self_ref_dec(obj, NULL);
 		minib_put_object_mutex(obj);
 		break;
 	case MINIB_HANDLE:
 		if (obj_ref.ref == 0)
-			// Context manager always has a 1 local ref.
-			return -EINVAL;
+			return 0;
 		scoped_guard(mutex, &thread->proc->handles_mutex)
 		{
 			handle = minib_find_handle(&thread->proc->handles_by_nr,
 						   obj_ref.ref);
-			if (!handle || !minib_object_is_alive(handle->ref))
-				return -EINVAL;
+			if (!handle || !minib_object_is_alive(handle->ref)) {
+				err = -EINVAL;
+				goto out;
+			}
 			minib_get_handle(handle);
 		}
 		if (acquire)
-			result = minib_handle_self_ref_inc(handle);
+			err = minib_handle_self_ref_inc(handle);
 		else
-			result = minib_handle_self_ref_dec(handle);
+			err = minib_handle_self_ref_dec(handle);
 		minib_put_handle_mutex(handle);
 		break;
 	default:
 		return -EINVAL;
 	}
 
-	return result;
+out:
+	if (err)
+		minib_err_acquire_release(thread, acquire, &obj_ref, err);
+	return 0;
 }
 
 static int minib_acquire_done(struct minib_thread *thread, void __user *buf)
