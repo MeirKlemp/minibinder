@@ -9,8 +9,9 @@
 
 namespace minibinder {
 
-std::shared_ptr<Parcel> Parcel::fromIPC(void *buffer, uint32_t size,
-                                        uint32_t *offsets, uint32_t offsetsSize) {
+std::shared_ptr<Parcel> Parcel::fromIPC(const void *buffer, uint32_t size,
+                                        const uint32_t *offsets,
+                                        uint32_t offsetsSize) {
     auto data = std::make_unique<IpcDataHolder>(buffer, size, offsets, offsetsSize);
     return std::make_shared<Parcel>(std::move(data));
 }

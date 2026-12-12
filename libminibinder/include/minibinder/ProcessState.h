@@ -24,7 +24,7 @@ class MINIB_API ProcessState {
         return mFd;
     }
 
-    void *getBase() const {
+    const void *getBase() const {
         return mBase;
     }
 
@@ -47,7 +47,7 @@ class MINIB_API ProcessState {
     int mFd = -1;
     std::uint32_t mAbiVersion = 0;
     std::uint32_t mCaps = 0;
-    void *mBase = nullptr;
+    const void *mBase = nullptr;
 
     std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
 };

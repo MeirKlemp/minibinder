@@ -13,10 +13,11 @@ static std::shared_ptr<const Parcel>
 createIpcParcel(struct minib_transaction_data &td) {
     if (!td.size)
         return nullptr;
-    char *base = reinterpret_cast<char *>(ProcessState::instance().getBase());
-    return Parcel::fromIPC(reinterpret_cast<void *>(base + td.buffer), td.size,
-                           reinterpret_cast<std::uint32_t *>(base + td.offsets),
-                           td.nr_offsets);
+    const char *base =
+        static_cast<const char *>(ProcessState::instance().getBase());
+    return Parcel::fromIPC(
+        static_cast<const void *>(base + td.buffer), td.size,
+        reinterpret_cast<const std::uint32_t *>(base + td.offsets), td.nr_offsets);
 }
 
 std::shared_ptr<const Parcel>
@@ -40,7 +41,9 @@ ThreadContext::transact(BinderRef ref, std::uint32_t code,
 }
 
 void ThreadContext::freeBuffer(const char *buffer) {
-    struct minib_free_buffer fb{ reinterpret_cast<uintptr_t>(buffer) };
+    const char *base =
+        static_cast<const char *>(ProcessState::instance().getBase());
+    struct minib_free_buffer fb{ static_cast<uintptr_t>(buffer - base) };
     addWriteBuffer(MBC_FREE_BUFFER, &fb, sizeof(fb));
     talkWithDriver(false);
 }
