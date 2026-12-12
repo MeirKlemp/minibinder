@@ -102,7 +102,7 @@ bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
     return true;
 }
 
-std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
+std::shared_ptr<const Parcel> ThreadContext::waitForResponse(bool waitForReply) {
     std::optional<std::uint32_t> cmd;
     struct minib_transaction_data td;
 
@@ -116,6 +116,8 @@ std::shared_ptr<const Parcel> ThreadContext::waitForResponse() {
 
         switch (*cmd) {
         case MBR_TRANSACTION_COMPLETE: {
+            if (!waitForReply)
+                return nullptr;
             break;
         }
         case MBR_REPLY: {
@@ -229,7 +231,8 @@ bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
 
     if (!addWriteBuffer(MBC_REPLY, &td, sizeof(td)))
         return false;
-    if (talkWithDriver(false))
+    waitForResponse(false);
+    if (mError)
         return false;
     return true;
 }
