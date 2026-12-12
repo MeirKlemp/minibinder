@@ -45,7 +45,7 @@ class MINIB_API ThreadContext {
     ThreadContext();
 
     bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
-    std::shared_ptr<const Parcel> waitForResponse();
+    std::shared_ptr<const Parcel> waitForResponse(bool waitForReply = true);
     int talkWithDriver(bool doRecieve = true);
     void executeCommand(std::uint32_t cmd);
     bool replyTransaction(std::shared_ptr<const Parcel> reply);
