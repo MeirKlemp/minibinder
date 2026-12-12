@@ -1986,7 +1986,6 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 	struct minib_free_buffer fb;
 	struct minib_transaction *t;
 	unsigned long off;
-	int err = 0;
 
 	if (copy_from_user(&fb, buf, sizeof(fb)))
 		return -EFAULT;
@@ -2000,15 +1999,15 @@ static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 	}
 
 	if (!t)
-		return -EINVAL;
+		return 0;
 	if (!minib_transaction_delivered(t)) {
 		minib_put_transaction(t);
-		return -EINVAL;
+		return 0;
 	}
 
-	err = minib_free_transaction_alloc(t);
+	minib_free_transaction_alloc(t);
 	minib_put_transaction(t);
-	return err;
+	return 0;
 }
 
 static void minib_err_acquire_release(struct minib_thread *thread, bool acquire,
