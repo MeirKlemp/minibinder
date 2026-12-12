@@ -36,6 +36,8 @@ class MINIB_API ContextManager {
                                  std::shared_ptr<Binder> service) = 0;
     virtual std::shared_ptr<Binder> getService(std::string_view name) = 0;
 
+    virtual ~ContextManager() {};
+
   private:
     static inline std::mutex gMutex;
     static inline std::atomic<ContextManager *> gInstance;

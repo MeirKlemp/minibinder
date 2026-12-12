@@ -19,7 +19,7 @@ namespace minibinder {
 class Binder;
 class BinderRef;
 
-class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
+class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
   public:
     class Builder;
     class Reader;
@@ -30,8 +30,8 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
     Reader reader() const {
         return Reader(shared_from_this());
     }
-    static std::shared_ptr<Parcel> fromIPC(void *buffer, std::uint32_t size,
-                                           std::uint32_t *offsets,
+    static std::shared_ptr<Parcel> fromIPC(const void *buffer, std::uint32_t size,
+                                           const std::uint32_t *offsets,
                                            std::uint32_t offsetsSize);
 
     class DataHolder {
@@ -40,6 +40,8 @@ class MINIB_API Parcel : public std::enable_shared_from_this<Parcel> {
         virtual std::uint32_t getSize() const = 0;
         virtual const std::uint32_t *getOffsets() const = 0;
         virtual std::uint32_t getOffsetsSize() const = 0;
+        virtual ~DataHolder() {
+        }
     };
 
     explicit Parcel(std::unique_ptr<DataHolder> data) : mData(std::move(data)) {};
