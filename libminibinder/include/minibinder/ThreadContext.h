@@ -19,62 +19,38 @@ class CommandBuffer;
 class Binder;
 class Parcel;
 
-class MINIB_API ThreadContext {
+class MINIB_API ThreadContext final {
   public:
-    static ThreadContext &instance() {
-        thread_local ThreadContext inst;
-        return inst;
-    }
+    static std::shared_ptr<const Parcel>
+    transact(BinderRef ref, std::uint32_t code, std::shared_ptr<const Parcel> data,
+             std::uint32_t flags);
+    static void freeBuffer(const std::uint8_t *buffer);
+    static void acquireBinder(BinderRef ref);
+    static void releaseBinder(BinderRef ref);
+    static bool setContextManager(BinderRef ref);
+    static void enterThreadPool();
+    static void exitThreadPool();
+    static void flushCommands();
 
-    std::shared_ptr<const Parcel> transact(BinderRef ref, std::uint32_t code,
-                                           std::shared_ptr<const Parcel> data,
-                                           std::uint32_t flags);
-    void freeBuffer(const char *buffer);
-    void acquireBinder(BinderRef ref);
-    void releaseBinder(BinderRef ref);
-    bool setContextManager(BinderRef ref);
-    void enterThreadPool();
-    void exitThreadPool();
-    void flushCommands();
+    static bool isLooper();
+    static int error();
+    static std::optional<std::uint32_t> callingPid();
+    static std::optional<std::uint32_t> callingUid();
 
-    bool isLooper() const {
-        return mLooper;
-    }
-    int getError() const {
-        return mError;
-    }
-    std::optional<std::uint32_t> getCallingPid() const {
-        return mCallingPid;
-    }
-    std::optional<std::uint32_t> getCallingEuid() const {
-        return mCallingEuid;
-    }
-
-    ThreadContext(const ThreadContext &) = delete;
-    ThreadContext operator=(const ThreadContext &) = delete;
-    ThreadContext(ThreadContext &&) = delete;
-    ThreadContext operator=(ThreadContext &&) = delete;
+    ThreadContext() = delete;
 
   private:
-    ThreadContext();
-
-    bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
-    std::shared_ptr<const Parcel> waitForResponse(bool waitForReply = true);
-    void flushCommandsIfNeeded();
-    int talkWithDriver(bool doRecieve = true);
-    void executeCommand(std::uint32_t cmd);
-    bool replyTransaction(std::shared_ptr<const Parcel> reply);
-    void loadErrorReason();
+    static bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
+    static std::shared_ptr<const Parcel> waitForResponse(bool waitForReply = true);
+    static void flushCommandsIfNeeded();
+    static int talkWithDriver(bool doRecieve = true);
+    static void executeCommand(std::uint32_t cmd);
+    static bool replyTransaction(std::shared_ptr<const Parcel> reply);
+    static void loadErrorReason();
 
   private:
-    CommandBuffer mOut;
-    CommandBuffer mIn;
-
-    bool mLooper = false;
-    bool mSendingTransaction = false;
-    int mError = 0;
-    std::optional<std::uint32_t> mCallingPid = 0;
-    std::optional<std::uint32_t> mCallingEuid = 0;
+    struct Impl;
+    static Impl &impl();
 };
 
 } // namespace minibinder

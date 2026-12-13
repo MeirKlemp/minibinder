@@ -13,43 +13,23 @@ namespace minibinder {
 
 class Binder;
 
-class MINIB_API ProcessState {
+class MINIB_API ProcessState final {
   public:
-    static ProcessState &instance() {
-        static ProcessState inst;
-        return inst;
-    }
+    static int fd();
+    static const std::uint8_t *base();
+    static bool hasCapabilities(std::uint32_t capabilities);
+    static std::uint32_t abiVersion();
 
-    int getFd() const {
-        return mFd;
-    }
+    static void startThreadPool(size_t numThreads = 15);
 
-    const void *getBase() const {
-        return mBase;
-    }
+    static void holdBinder(std::shared_ptr<Binder> binder);
+    static void unholdBinder(std::shared_ptr<Binder> binder);
 
-    void startThreadPool(size_t numThreads = 15);
-
-    void hold(std::shared_ptr<Binder> binder);
-    void unhold(std::shared_ptr<Binder> binder);
-
-    ProcessState(const ProcessState &) = delete;
-    ProcessState operator=(const ProcessState &) = delete;
-    ProcessState(ProcessState &&) = delete;
-    ProcessState operator=(ProcessState &&) = delete;
+    ProcessState() = delete;
 
   private:
-    ProcessState();
-    ~ProcessState();
-
-    mutable std::mutex mMutex;
-
-    int mFd = -1;
-    std::uint32_t mAbiVersion = 0;
-    std::uint32_t mCaps = 0;
-    const void *mBase = nullptr;
-
-    std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
+    struct Impl;
+    static Impl &impl();
 };
 
 } // namespace minibinder

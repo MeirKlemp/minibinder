@@ -36,7 +36,7 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
 
     class DataHolder {
       public:
-        virtual const char *getBuffer() const = 0;
+        virtual const std::uint8_t *getBuffer() const = 0;
         virtual std::uint32_t getSize() const = 0;
         virtual const std::uint32_t *getOffsets() const = 0;
         virtual std::uint32_t getOffsetsSize() const = 0;
@@ -46,7 +46,7 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
 
     explicit Parcel(std::unique_ptr<DataHolder> data) : mData(std::move(data)) {};
 
-    const char *getBuffer() const {
+    const std::uint8_t *getBuffer() const {
         return mData->getBuffer();
     }
     std::uint32_t getSize() const {
@@ -142,7 +142,7 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
       private:
         class DataHolder : public Parcel::DataHolder {
           public:
-            const char *getBuffer() const override {
+            const std::uint8_t *getBuffer() const override {
                 return std::ranges::data(mBuffer);
             }
             std::uint32_t getSize() const override {
@@ -155,7 +155,7 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
                 return static_cast<std::uint32_t>(mOffsets.size());
             }
 
-            std::vector<char> mBuffer;
+            std::vector<std::uint8_t> mBuffer;
             std::vector<std::uint32_t> mOffsets;
             std::vector<std::shared_ptr<Binder>> mBinders;
         };
@@ -167,7 +167,7 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
   private:
     class IpcDataHolder : public DataHolder {
       public:
-        const char *getBuffer() const override {
+        const std::uint8_t *getBuffer() const override {
             return mBuffer;
         }
         std::uint32_t getSize() const override {
@@ -181,13 +181,13 @@ class MINIB_API Parcel final : public std::enable_shared_from_this<Parcel> {
         }
         IpcDataHolder(const void *buffer, std::uint32_t size,
                       const std::uint32_t *offsets, std::uint32_t offsetsSize)
-            : mBuffer(reinterpret_cast<const char *>(buffer)), mSize(size),
+            : mBuffer(static_cast<const std::uint8_t *>(buffer)), mSize(size),
               mOffsets(offsets), mOffsetsSize(offsetsSize) {
         }
         ~IpcDataHolder();
 
       private:
-        const char *mBuffer;
+        const std::uint8_t *mBuffer;
         std::uint32_t mSize;
         const std::uint32_t *mOffsets;
         std::uint32_t mOffsetsSize;

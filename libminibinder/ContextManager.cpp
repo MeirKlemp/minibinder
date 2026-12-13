@@ -1,18 +1,31 @@
 #include <minibinder/ContextManager.h>
 
+#include <minibinder/Binder.h>
+#include <minibinder/ProxyBinder.h>
+#include <minibinder/Parcel.h>
+
 namespace minibinder {
 
-ContextManager &ContextManager::instance() {
-    auto p = gInstance.load(std::memory_order_acquire);
-    if (p)
-        return *p;
-    std::lock_guard lock(gMutex);
-    p = gInstance.load(std::memory_order_relaxed);
-    if (!p) {
-        p = new ContextManagerProxy();
-        gInstance.store(p, std::memory_order_release);
-    }
-    return *p;
+ContextManagerProxy::ContextManagerProxy()
+    : mContextBinder(Binder::create<ProxyBinder>(0)) {
+}
+
+bool ContextManagerProxy::registerService(std::string_view name,
+                                          std::shared_ptr<Binder> service) {
+    auto data = Parcel::builder().write(name).write(service->getRef()).build();
+    auto result = mContextBinder->transact(0, data, 0);
+    return result != nullptr;
+}
+
+std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
+    auto data = Parcel::builder().write(name).build();
+    auto result = mContextBinder->transact(1, data, 0);
+    if (!result)
+        return nullptr;
+    auto serviceRef = result->reader().read<BinderRef>();
+    if (!serviceRef)
+        return nullptr;
+    return Binder::at(*serviceRef);
 }
 
 } // namespace minibinder
