@@ -55,7 +55,7 @@ template <> std::optional<std::shared_ptr<Binder>> Parcel::Reader::read() {
 }
 
 Parcel::IpcDataHolder::~IpcDataHolder() {
-    ThreadContext::instance().freeBuffer(mBuffer);
+    ThreadContext::freeBuffer(mBuffer);
 }
 
 std::ostream &operator<<(std::ostream &os, const Parcel &parcel) {

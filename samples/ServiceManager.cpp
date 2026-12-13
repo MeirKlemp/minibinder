@@ -2,6 +2,7 @@
 #include <minibinder/ContextManager.h>
 #include <minibinder/Parcel.h>
 #include <minibinder/ProcessState.h>
+#include <minibinder/Services.h>
 #include <minibinder/ThreadContext.h>
 
 #include <iostream>
@@ -16,8 +17,7 @@ class ContextManagerImpl : public ContextManager {
 
   public:
     ContextManagerImpl() {
-        bool success =
-            ThreadContext::instance().setContextManager(mBinder->getRef());
+        bool success = ThreadContext::setContextManager(mBinder->getRef());
         std::cout << "ServiceManager: Registered: " << success << std::endl;
         if (!success)
             throw;
@@ -65,8 +65,7 @@ class ContextManagerImpl : public ContextManager {
                 auto service = reader.read<Binder>();
                 if (!service)
                     return nullptr;
-                bool success =
-                    ContextManager::instance().registerService(*name, *service);
+                bool success = Services::registerService(*name, *service);
                 return Parcel::builder().write(success).build();
             }
             case 1: {
@@ -74,7 +73,7 @@ class ContextManagerImpl : public ContextManager {
                 auto name = reader.read<std::string>();
                 if (!name)
                     return nullptr;
-                auto service = ContextManager::instance().getService(*name);
+                auto service = Services::getService(*name);
                 if (!service)
                     return nullptr;
                 return Parcel::builder().write(service).build();
@@ -88,11 +87,11 @@ class ContextManagerImpl : public ContextManager {
 
 int main() {
 
-    ContextManager::initialize<ContextManagerImpl>();
+    Services::install(std::make_unique<ContextManagerImpl>());
 
-    ProcessState::instance().startThreadPool();
+    ProcessState::startThreadPool();
 
-    ThreadContext::instance().enterThreadPool();
+    ThreadContext::enterThreadPool();
 
     return 0;
 }

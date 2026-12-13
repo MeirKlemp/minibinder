@@ -11,17 +11,28 @@
 
 namespace minibinder {
 
-ProcessState::ProcessState() {
-    struct minib_get_version v;
-    int fd;
-    void *base;
+struct ProcessState::Impl {
+    mutable std::mutex mMutex;
 
+    int mFd = -1;
+    std::uint32_t mAbiVersion = 0;
+    std::uint32_t mCaps = 0;
+    const std::uint8_t *mBase = nullptr;
+
+    std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
+
+    Impl();
+    ~Impl();
+};
+
+ProcessState::Impl::Impl() {
     std::lock_guard lock(mMutex);
 
-    fd = ::open("/dev/minibinder", O_RDWR);
+    int fd = ::open("/dev/minibinder", O_RDWR);
     if (fd < 0)
         throw;
 
+    struct minib_get_version v;
     if (ioctl(fd, MINIB_GET_VERSION, &v) < 0) {
         ::close(fd);
         throw;
@@ -32,39 +43,62 @@ ProcessState::ProcessState() {
         throw;
     }
 
-    base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
+    const void *base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
     if (base == MAP_FAILED) {
         ::close(fd);
         throw;
     }
 
-    this->mFd = fd;
-    this->mAbiVersion = v.abi_version;
-    this->mCaps = v.caps;
-    this->mBase = base;
+    mFd = fd;
+    mAbiVersion = v.abi_version;
+    mCaps = v.caps;
+    mBase = static_cast<const std::uint8_t *>(base);
 }
 
-ProcessState::~ProcessState() {
+ProcessState::Impl::~Impl() {
     mHeldBinders.clear();
     // TODO: join threads
     ::close(mFd);
 }
 
+ProcessState::Impl &ProcessState::impl() {
+    static Impl s;
+    return s;
+}
+
+int ProcessState::fd() {
+    return impl().mFd;
+}
+
+const std::uint8_t *ProcessState::base() {
+    return impl().mBase;
+}
+
+bool ProcessState::hasCapabilities(std::uint32_t capabilities) {
+    return impl().mCaps & capabilities;
+}
+
+std::uint32_t ProcessState::abiVersion() {
+    return impl().mAbiVersion;
+}
+
 void ProcessState::startThreadPool(size_t numThreads) {
     for (size_t i = 0; i < numThreads; i++) {
-        std::thread thread([] { ThreadContext::instance().enterThreadPool(); });
+        std::thread thread([] { ThreadContext::enterThreadPool(); });
         thread.detach();
     }
 }
 
-void ProcessState::hold(std::shared_ptr<Binder> binder) {
-    std::lock_guard lock(mMutex);
-    mHeldBinders.insert(binder);
+void ProcessState::holdBinder(std::shared_ptr<Binder> binder) {
+    auto &s = impl();
+    std::lock_guard lock(s.mMutex);
+    s.mHeldBinders.insert(binder);
 }
 
-void ProcessState::unhold(std::shared_ptr<Binder> binder) {
-    std::lock_guard lock(mMutex);
-    mHeldBinders.erase(binder);
+void ProcessState::unholdBinder(std::shared_ptr<Binder> binder) {
+    auto &s = impl();
+    std::lock_guard lock(s.mMutex);
+    s.mHeldBinders.erase(binder);
 }
 
 } // namespace minibinder
