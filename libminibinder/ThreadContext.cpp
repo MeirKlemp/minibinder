@@ -37,7 +37,10 @@ ThreadContext::transact(BinderRef ref, std::uint32_t code,
 
     if (!addWriteBuffer(MBC_TRANSACTION, &td, sizeof(td)))
         return nullptr;
-    return waitForResponse();
+    mSendingTransaction = true;
+    auto response = waitForResponse();
+    mSendingTransaction = false;
+    return response;
 }
 
 void ThreadContext::freeBuffer(const char *buffer) {
@@ -45,19 +48,19 @@ void ThreadContext::freeBuffer(const char *buffer) {
         static_cast<const char *>(ProcessState::instance().getBase());
     struct minib_free_buffer fb{ static_cast<uintptr_t>(buffer - base) };
     addWriteBuffer(MBC_FREE_BUFFER, &fb, sizeof(fb));
-    talkWithDriver(false);
+    flushCommandsIfNeeded();
 }
 
 void ThreadContext::acquireBinder(BinderRef ref) {
     struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
     addWriteBuffer(MBC_ACQUIRE, &obj_ref, sizeof(obj_ref));
-    talkWithDriver(false);
+    flushCommandsIfNeeded();
 }
 
 void ThreadContext::releaseBinder(BinderRef ref) {
     struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
     addWriteBuffer(MBC_RELEASE, &obj_ref, sizeof(obj_ref));
-    talkWithDriver(false);
+    flushCommandsIfNeeded();
 }
 
 bool ThreadContext::setContextManager(BinderRef ref) {
@@ -69,8 +72,9 @@ bool ThreadContext::setContextManager(BinderRef ref) {
 }
 
 void ThreadContext::enterThreadPool() {
+    mLooper = true;
     addWriteBuffer(MBC_ENTER_LOOPER, nullptr, 0);
-    while (true) {
+    while (mLooper) {
         if (talkWithDriver())
             break;
 
@@ -83,11 +87,22 @@ void ThreadContext::enterThreadPool() {
 }
 
 void ThreadContext::exitThreadPool() {
+    mLooper = false;
     addWriteBuffer(MBC_EXIT_LOOPER, nullptr, 0);
+    flushCommandsIfNeeded();
 }
 
 ThreadContext::ThreadContext()
     : mOut(MINIB_DEFAULT_WRITE_READ_SIZE), mIn(MINIB_DEFAULT_WRITE_READ_SIZE) {
+}
+
+void ThreadContext::flushCommands() {
+    talkWithDriver(false);
+}
+
+void ThreadContext::flushCommandsIfNeeded() {
+    if (!mLooper && !mSendingTransaction)
+        flushCommands();
 }
 
 bool ThreadContext::addWriteBuffer(std::uint32_t cmd, void *buffer,
@@ -180,10 +195,14 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         auto binder = Binder::at({ td.target.ref, td.target.type });
         if (!binder)
             return;
+        mCallingPid = td.sender_pid;
+        mCallingEuid = td.sender_euid;
         auto data = createIpcParcel(td);
         auto reply = binder->transact(td.code, data, td.flags);
         if (!replyTransaction(reply))
             return;
+        mCallingPid = std::nullopt;
+        mCallingEuid = std::nullopt;
         break;
     }
     case MBR_ACQUIRE: {
