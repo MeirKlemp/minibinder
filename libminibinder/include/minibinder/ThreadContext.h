@@ -35,6 +35,20 @@ class MINIB_API ThreadContext {
     bool setContextManager(BinderRef ref);
     void enterThreadPool();
     void exitThreadPool();
+    void flushCommands();
+
+    bool isLooper() const {
+        return mLooper;
+    }
+    int getError() const {
+        return mError;
+    }
+    std::optional<std::uint32_t> getCallingPid() const {
+        return mCallingPid;
+    }
+    std::optional<std::uint32_t> getCallingEuid() const {
+        return mCallingEuid;
+    }
 
     ThreadContext(const ThreadContext &) = delete;
     ThreadContext operator=(const ThreadContext &) = delete;
@@ -46,6 +60,7 @@ class MINIB_API ThreadContext {
 
     bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
     std::shared_ptr<const Parcel> waitForResponse(bool waitForReply = true);
+    void flushCommandsIfNeeded();
     int talkWithDriver(bool doRecieve = true);
     void executeCommand(std::uint32_t cmd);
     bool replyTransaction(std::shared_ptr<const Parcel> reply);
@@ -55,7 +70,11 @@ class MINIB_API ThreadContext {
     CommandBuffer mOut;
     CommandBuffer mIn;
 
-    int mError;
+    bool mLooper = false;
+    bool mSendingTransaction = false;
+    int mError = 0;
+    std::optional<std::uint32_t> mCallingPid = 0;
+    std::optional<std::uint32_t> mCallingEuid = 0;
 };
 
 } // namespace minibinder

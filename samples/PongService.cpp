@@ -13,7 +13,9 @@ class PongService : public Binder {
     std::shared_ptr<const Parcel> transact(uint32_t code,
                                            std::shared_ptr<const Parcel> data,
                                            uint32_t flags) override {
-        std::cout << "PongService: transaction from ";
+        auto &context = ThreadContext::instance();
+        std::cout << "PongService: transaction from " << *context.getCallingPid()
+                  << ':' << *context.getCallingEuid() << std::endl;
         return data;
     }
 };
