@@ -17,7 +17,7 @@ class ContextManagerImpl : public ContextManager {
 
   public:
     ContextManagerImpl() {
-        bool success = ThreadContext::setContextManager(mBinder->getRef());
+        bool success = ThreadContext::setContextManager(mBinder->ref());
         std::cout << "ServiceManager: Registered: " << success << std::endl;
         if (!success)
             throw;
@@ -51,32 +51,38 @@ class ContextManagerImpl : public ContextManager {
 
   private:
     class ContextManagerBinder : public Binder {
-        std::shared_ptr<const Parcel> transact(uint32_t code,
-                                               std::shared_ptr<const Parcel> data,
-                                               uint32_t flags) override {
+        std::shared_ptr<Parcel> transact(uint32_t code,
+                                         std::shared_ptr<Parcel> data,
+                                         uint32_t flags) override {
             if (!data)
                 return nullptr;
             switch (code) {
             case 0: {
-                auto reader = data->reader();
-                auto name = reader.read<std::string>();
+                auto name = data->readRange<std::string>();
                 if (!name)
                     return nullptr;
-                auto service = reader.read<Binder>();
+                auto service = data->readBinder();
                 if (!service)
                     return nullptr;
-                bool success = Services::registerService(*name, *service);
-                return Parcel::builder().write(success).build();
+
+                bool success = Services::registerService(*name, service);
+
+                auto result = std::make_shared<Parcel>();
+                result->writeBoolean(success);
+                return result;
             }
             case 1: {
-                auto reader = data->reader();
-                auto name = reader.read<std::string>();
+                auto name = data->readRange<std::string>();
                 if (!name)
                     return nullptr;
+
                 auto service = Services::getService(*name);
                 if (!service)
                     return nullptr;
-                return Parcel::builder().write(service).build();
+
+                auto result = std::make_shared<Parcel>();
+                result->writeBinder(service);
+                return result;
             }
             default: return nullptr;
             }

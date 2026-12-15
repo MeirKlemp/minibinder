@@ -13,9 +13,8 @@ class MINIB_API ProxyBinder final : public Binder::Keyed {
     void init() override;
     ~ProxyBinder();
 
-    std::shared_ptr<const Parcel> transact(uint32_t code,
-                                           std::shared_ptr<const Parcel> data,
-                                           uint32_t flags) override;
+    std::shared_ptr<Parcel> transact(uint32_t code, std::shared_ptr<Parcel> data,
+                                     uint32_t flags) override;
 };
 
 } // namespace minibinder

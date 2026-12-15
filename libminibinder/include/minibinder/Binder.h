@@ -26,12 +26,12 @@ struct MINIB_API BinderRef {
 
 class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
   public:
-    virtual std::shared_ptr<const Parcel>
-    transact(std::uint32_t code, std::shared_ptr<const Parcel> data,
-             std::uint32_t flags) = 0;
+    virtual std::shared_ptr<Parcel> transact(std::uint32_t code,
+                                             std::shared_ptr<Parcel> data,
+                                             std::uint32_t flags) = 0;
     virtual ~Binder() {};
 
-    BinderRef getRef() const {
+    BinderRef ref() const {
         return mRef;
     };
 
