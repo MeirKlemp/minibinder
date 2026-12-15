@@ -5,17 +5,16 @@
 namespace minibinder {
 
 void ProxyBinder::init() {
-    ThreadContext::acquireBinder(getRef());
+    ThreadContext::acquireBinder(ref());
 }
 
 ProxyBinder::~ProxyBinder() {
-    ThreadContext::releaseBinder(getRef());
+    ThreadContext::releaseBinder(ref());
 }
 
-std::shared_ptr<const Parcel>
-ProxyBinder::transact(uint32_t code, std::shared_ptr<const Parcel> data,
-                      uint32_t flags) {
-    return ThreadContext::transact(getRef(), code, data, flags);
+std::shared_ptr<Parcel>
+ProxyBinder::transact(uint32_t code, std::shared_ptr<Parcel> data, uint32_t flags) {
+    return ThreadContext::transact(ref(), code, data, flags);
 }
 
 } // namespace minibinder

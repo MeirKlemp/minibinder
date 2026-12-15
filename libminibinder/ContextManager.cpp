@@ -12,20 +12,20 @@ ContextManagerProxy::ContextManagerProxy()
 
 bool ContextManagerProxy::registerService(std::string_view name,
                                           std::shared_ptr<Binder> service) {
-    auto data = Parcel::builder().write(name).write(service->getRef()).build();
+    auto data = std::make_shared<Parcel>();
+    data->writeRange(name);
+    data->writeBinder(service);
     auto result = mContextBinder->transact(0, data, 0);
     return result != nullptr;
 }
 
 std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
-    auto data = Parcel::builder().write(name).build();
+    auto data = std::make_shared<Parcel>();
+    data->writeRange(name);
     auto result = mContextBinder->transact(1, data, 0);
     if (!result)
         return nullptr;
-    auto serviceRef = result->reader().read<BinderRef>();
-    if (!serviceRef)
-        return nullptr;
-    return Binder::at(*serviceRef);
+    return result->readBinder();
 }
 
 } // namespace minibinder

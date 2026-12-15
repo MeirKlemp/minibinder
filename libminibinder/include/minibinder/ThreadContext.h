@@ -2,28 +2,22 @@
 #define LIBMINIBINDER_THREAD_STATE_H_
 
 #include <minibinder/Export.h>
-#include <minibinder/CommandBuffer.h>
-#include <minibinder/Binder.h>
-#include <minibinder/Parcel.h>
 
-#include <uapi/minibinder_flags.h>
-
-#include <cstdint>
-#include <cstring>
 #include <memory>
+#include <optional>
 #include <thread>
 
 namespace minibinder {
 
-class CommandBuffer;
 class Binder;
+class BinderRef;
 class Parcel;
 
 class MINIB_API ThreadContext final {
   public:
-    static std::shared_ptr<const Parcel>
-    transact(BinderRef ref, std::uint32_t code, std::shared_ptr<const Parcel> data,
-             std::uint32_t flags);
+    static std::shared_ptr<Parcel> transact(BinderRef ref, std::uint32_t code,
+                                            std::shared_ptr<const Parcel> data,
+                                            std::uint32_t flags);
     static void freeBuffer(const std::uint8_t *buffer);
     static void acquireBinder(BinderRef ref);
     static void releaseBinder(BinderRef ref);
@@ -40,8 +34,8 @@ class MINIB_API ThreadContext final {
     ThreadContext() = delete;
 
   private:
-    static bool addWriteBuffer(std::uint32_t cmd, void *buffer, std::size_t size);
-    static std::shared_ptr<const Parcel> waitForResponse(bool waitForReply = true);
+    static void writeCommand(std::uint32_t cmd, void *buffer, std::size_t size);
+    static std::shared_ptr<Parcel> waitForResponse(bool onlyConfirm = false);
     static void flushCommandsIfNeeded();
     static int talkWithDriver(bool doRecieve = true);
     static void executeCommand(std::uint32_t cmd);

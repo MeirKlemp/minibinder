@@ -4,7 +4,7 @@
 
 namespace minibinder {
 
-BinderRef::BinderRef(std::shared_ptr<Binder> binder) : BinderRef(binder->getRef()) {
+BinderRef::BinderRef(std::shared_ptr<Binder> binder) : BinderRef(binder->ref()) {
 }
 
 Binder::Binder() : Binder({ reinterpret_cast<std::uintptr_t>(this), MINIB_PTR }) {
@@ -43,7 +43,7 @@ Binder::Cache Binder::mHandlesCache;
 
 void Binder::Cache::set(std::shared_ptr<Binder> binder) {
     std::lock_guard lock(mMutex);
-    mCache[binder->getRef().ref] = binder;
+    mCache[binder->ref().ref] = binder;
 }
 
 std::shared_ptr<Binder> Binder::Cache::get(uint64_t ref) const {
