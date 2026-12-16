@@ -5,10 +5,12 @@
 
 #include <cstdint>
 #include <cstring>
+#include <climits>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -19,22 +21,20 @@ class BinderRef;
 
 class MINIB_API Parcel final {
   public:
-    using FreeBuffer = void(const std::uint8_t *buffer);
+    using FreeDataBuffer = void(const std::uint8_t *data);
 
-    explicit Parcel(std::uint8_t *buffer, std::uint32_t size,
-                    std::uint32_t *offsets, std::uint32_t offsetsSize,
-                    FreeBuffer *freeBuffer, bool readOnly);
+    explicit Parcel(const std::uint8_t *data, std::uint32_t size,
+                    const std::uint32_t *offsets, std::uint32_t offsetsSize,
+                    FreeDataBuffer *freeDataBuffer);
     explicit Parcel(std::uint32_t capacity = 0);
 
     Parcel(const Parcel &other);
-    Parcel(Parcel &&other);
-
-    Parcel &operator=(const Parcel &other);
-    Parcel &operator=(Parcel &&other);
+    Parcel(Parcel &&other) noexcept;
+    Parcel &operator=(Parcel other) noexcept;
 
     ~Parcel();
 
-    const std::uint8_t *buffer() const;
+    const std::uint8_t *data() const;
     std::uint32_t size() const;
     std::uint32_t capacity() const;
     const std::uint32_t *offsets() const;
@@ -69,11 +69,8 @@ class MINIB_API Parcel final {
         auto size = static_cast<std::uint32_t>(std::ranges::size(r));
         auto bytes = size * sizeof(V);
         writeUint32(size);
-        std::memcpy(writeCursor(bytes), std::ranges::data(r), bytes);
+        std::memcpy(writeInplace(bytes), std::ranges::data(r), bytes);
     }
-
-    // Implement this for your class.
-    template <class T> void writeParcelable(const T &parcelable);
 
     std::optional<bool> readBoolean();
     std::optional<std::int8_t> readInt8();
@@ -125,27 +122,42 @@ class MINIB_API Parcel final {
         return result;
     }
 
-    // Implement this for your class.
+    // Implement these for your class.
+    template <class T> void writeParcelable(const T &parcelable);
     template <class T> std::optional<T> readParcelable();
 
     friend std::ostream &operator<<(std::ostream &os, const Parcel &parcel);
 
   private:
-    static inline const std::uint32_t ALIGNMENT = 4;
-    static std::uint32_t alignUp(std::uint32_t pos);
-    std::uint8_t *writeCursor(std::uint32_t size);
-    void allocate(std::uint32_t size);
-    void allocateOffset();
+    static constexpr std::uint32_t ALIGNMENT = 4;
+    static constexpr std::uint32_t MAX_SIZE = UINT_MAX * ALIGNMENT / ALIGNMENT;
+    static std::uint32_t alignUp(std::uint32_t pos,
+                                 std::uint32_t alignment = ALIGNMENT);
 
-    std::uint8_t *mBuffer;
+    struct Borrowed {
+        std::span<const std::uint8_t> data;
+        std::span<const std::uint32_t> offsets;
+        FreeDataBuffer *free = nullptr;
+    };
+
+    bool isBorrowed() const;
+    std::span<const std::uint8_t> dataSpan() const;
+    std::span<const std::uint32_t> offsetsSpan() const;
+
+    void ensureCapacity(std::uint32_t required);
+    void makeOwned();
+    void releaseBorrowed();
+    void swap(Parcel &other) noexcept;
+
+    template <class T> void writeRaw(const T &val);
+    template <class T> std::optional<T> readRaw();
+
+    std::vector<uint8_t> mData;
+    std::vector<uint32_t> mOffsets;
+    Borrowed mBorrowed;
+
     std::uint32_t mSize;
-    std::uint32_t mCapacity;
-    std::uint32_t *mOffsets;
-    std::uint32_t mOffsetsSize;
-    std::uint32_t mOffsetsCapacity;
     std::uint32_t mDataPos;
-    FreeBuffer *mFreeBuffer;
-    bool mReadOnly;
 };
 
 }; // namespace minibinder

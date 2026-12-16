@@ -34,11 +34,10 @@ static std::shared_ptr<Parcel> createIpcParcel(struct minib_transaction_data &td
         return nullptr;
 
     const std::uint8_t *base = ProcessState::base();
-    std::uint8_t *buffer = (std::uint8_t *)(base + td.buffer);
-    std::uint32_t *offsets = (std::uint32_t *)(base + td.offsets);
+    const std::uint8_t *buffer = base + td.buffer;
+    auto *offsets = reinterpret_cast<const std::uint32_t *>(base + td.offsets);
     return std::make_shared<Parcel>(buffer, td.size, offsets, td.nr_offsets,
-                                    ThreadContext::freeBuffer,
-                                    /* readOnly = */ true);
+                                    ThreadContext::freeBuffer);
 }
 
 std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t code,
@@ -53,7 +52,7 @@ std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t cod
     td.target.type = ref.type;
     td.code = code;
     td.flags = flags;
-    td.buffer = reinterpret_cast<std::uintptr_t>(data->buffer());
+    td.buffer = reinterpret_cast<std::uintptr_t>(data->data());
     td.size = data->size();
     td.offsets = reinterpret_cast<std::uintptr_t>(data->offsets());
     td.nr_offsets = data->offsetsSize();
@@ -194,10 +193,10 @@ int ThreadContext::talkWithDriver(bool doReceive) {
     struct minib_write_read wr = {
         .write_size = s.mOut->size(),
         .write_consumed = 0,
-        .write_buffer = reinterpret_cast<std::uintptr_t>(s.mOut->buffer()),
+        .write_buffer = reinterpret_cast<std::uintptr_t>(s.mOut->data()),
         .read_size = s.mIn->capacity(),
         .read_consumed = 0,
-        .read_buffer = reinterpret_cast<std::uintptr_t>(s.mIn->buffer()),
+        .read_buffer = reinterpret_cast<std::uintptr_t>(s.mIn->data()),
     };
 
     if (!doReceive || s.mIn->size())
@@ -275,7 +274,7 @@ bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
 
     bool emptyReply = reply == nullptr || reply->size() == 0;
     if (!emptyReply) {
-        td.buffer = reinterpret_cast<std::uintptr_t>(reply->buffer());
+        td.buffer = reinterpret_cast<std::uintptr_t>(reply->data());
         td.size = reply->size();
         td.offsets = reinterpret_cast<std::uintptr_t>(reply->offsets());
         td.nr_offsets = reply->offsetsSize();
