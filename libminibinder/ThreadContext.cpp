@@ -205,12 +205,12 @@ int ThreadContext::talkWithDriver(bool doReceive) {
     if (!wr.write_size && !wr.read_size)
         return 0;
 
-    s.mOut->setDataPosition(0);
-    s.mIn->setDataPosition(0);
-
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
         return -errno;
 
+    s.mOut->setDataPosition(0);
+    s.mOut->setSize(0);
+    s.mIn->setDataPosition(0);
     s.mIn->setSize(wr.read_consumed);
     return 0;
 }

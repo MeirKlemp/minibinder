@@ -16,7 +16,10 @@ bool ContextManagerProxy::registerService(std::string_view name,
     data->writeRange(name);
     data->writeBinder(service);
     auto result = mContextBinder->transact(0, data, 0);
-    return result != nullptr;
+    if (!result)
+        return false;
+    auto success = result->readBoolean();
+    return success && *success;
 }
 
 std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
