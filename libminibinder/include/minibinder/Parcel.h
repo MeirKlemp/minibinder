@@ -131,6 +131,7 @@ class MINIB_API Parcel final {
     friend std::ostream &operator<<(std::ostream &os, const Parcel &parcel);
 
   private:
+    static inline const std::uint32_t ALIGNMENT = 4;
     static std::uint32_t alignUp(std::uint32_t pos);
     std::uint8_t *writeCursor(std::uint32_t size);
     void allocate(std::uint32_t size);

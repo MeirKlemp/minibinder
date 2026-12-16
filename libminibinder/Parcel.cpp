@@ -9,8 +9,6 @@
 #include <format>
 #include <stdexcept>
 
-#define PARCEL_ALIGNMENT 4
-
 namespace minibinder {
 
 static void freeHeapBuffer(const std::uint8_t *buffer) {
@@ -23,9 +21,8 @@ Parcel::Parcel(std::uint8_t *buffer, std::uint32_t size, std::uint32_t *offsets,
     : mBuffer(buffer), mSize(size), mCapacity(size), mOffsets(offsets),
       mOffsetsSize(offsetsSize), mOffsetsCapacity(offsetsSize), mDataPos(0),
       mFreeBuffer(freeBuffer), mReadOnly(readOnly) {
-    if (size % PARCEL_ALIGNMENT != 0)
-        // TODO insert PARCEL_ALIGNMENT into the string
-        throw std::runtime_error("Parcel buffer not 4 bytes aligned");
+    if (size % ALIGNMENT != 0)
+        throw std::runtime_error("Parcel buffer not aligned");
 }
 
 Parcel::Parcel(std::uint32_t capacity)
@@ -38,7 +35,8 @@ Parcel::Parcel(const Parcel &other) {
     uint8_t *buffer = new uint8_t[other.capacity()];
     std::memcpy(buffer, other.buffer(), other.size());
     uint32_t *offsets = new uint32_t[other.mOffsetsCapacity];
-    std::memcpy(buffer, other.offsets(), other.offsetsSize());
+    std::memcpy(buffer, other.offsets(),
+                other.offsetsSize() * sizeof(std::uint32_t));
     mBuffer = buffer;
     mSize = other.size();
     mCapacity = other.capacity();
@@ -62,16 +60,29 @@ Parcel &Parcel::operator=(const Parcel &other) {
     if (mFreeBuffer && mBuffer)
         mFreeBuffer(mBuffer);
 
-    uint8_t *buffer = new uint8_t[other.capacity()];
+    uint8_t *buffer = mBuffer;
+    uint32_t capacity = mCapacity;
+    if (capacity < other.size()) {
+        capacity = other.capacity();
+        buffer = new uint8_t[capacity];
+    }
     std::memcpy(buffer, other.buffer(), other.size());
-    uint32_t *offsets = new uint32_t[other.mOffsetsCapacity];
-    std::memcpy(buffer, other.offsets(), other.offsetsSize());
+
+    uint32_t *offsets = mOffsets;
+    uint32_t offsetsCapacity = mOffsetsCapacity;
+    if (offsetsCapacity < other.offsetsSize()) {
+        offsetsCapacity = other.mOffsetsCapacity;
+        offsets = new uint32_t[offsetsCapacity];
+    }
+    std::memcpy(buffer, other.offsets(),
+                other.offsetsSize() * sizeof(std::uint32_t));
+
     mBuffer = buffer;
     mSize = other.size();
-    mCapacity = other.capacity();
+    mCapacity = capacity;
     mOffsets = offsets;
     mOffsetsSize = other.offsetsSize();
-    mOffsetsCapacity = other.mOffsetsCapacity;
+    mOffsetsCapacity = offsetsCapacity;
     mFreeBuffer = freeHeapBuffer;
     mDataPos = other.dataPosition();
     mReadOnly = false;
@@ -133,13 +144,13 @@ std::uint32_t Parcel::dataAvailable() const {
 
 void Parcel::setDataPosition(std::uint32_t pos) {
     if (pos > mSize)
-        throw std::logic_error("setDataPosition: pos greater than size");
+        throw std::invalid_argument("setDataPosition: pos greater than size");
     mDataPos = pos;
 }
 
 void Parcel::setSize(std::uint32_t size) {
     if (size > mCapacity)
-        throw std::logic_error("setSize: size greater than capacity");
+        throw std::invalid_argument("setSize: size greater than capacity");
     mSize = size;
 }
 
@@ -184,7 +195,7 @@ void Parcel::writeBinderRef(BinderRef ref) {
     std::uint32_t offset = mDataPos;
     std::memcpy(writeCursor(sizeof(src)), &src, sizeof(src));
     allocateOffset();
-    mOffsets[mSize++] = offset;
+    mOffsets[mOffsetsSize++] = offset;
 }
 
 void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
@@ -383,19 +394,18 @@ template <> std::optional<uint64_t> Parcel::readIntegral() {
 }
 
 std::uint32_t Parcel::alignUp(std::uint32_t pos) {
-    std::uint32_t alignment = PARCEL_ALIGNMENT;
-    return (pos + alignment - 1) / alignment * alignment;
+    return (pos + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
 }
 
 std::uint8_t *Parcel::writeCursor(std::uint32_t size) {
-    if (size || mReadOnly) {
-        std::uint32_t end = alignUp(mDataPos + size);
-        if (end > mCapacity || mReadOnly)
-            allocate(end);
-        if (end > mSize)
-            mSize = end;
-    }
-    return mBuffer + mDataPos;
+    std::uint32_t end = alignUp(mDataPos + size);
+    if (end > mCapacity || mReadOnly)
+        allocate(end);
+    if (end > mSize)
+        mSize = end;
+    std::uint8_t *cursor = mBuffer + mDataPos;
+    mDataPos = end;
+    return cursor;
 }
 
 void Parcel::allocate(std::uint32_t size) {
@@ -424,11 +434,12 @@ void Parcel::allocate(std::uint32_t size) {
 void Parcel::allocateOffset() {
     if (mOffsetsSize == UINT_MAX)
         throw std::runtime_error("Parcel contains too many binders");
-    if (mOffsetsSize < mCapacity)
+    if (mOffsetsSize < mOffsetsCapacity)
         return;
+    std::uint32_t newSize = mOffsetsSize + 1;
     std::uint32_t capacity;
-    if ((mOffsetsCapacity << 1) <= UINT_MAX - mOffsetsCapacity)
-        capacity = mOffsetsCapacity + (mOffsetsCapacity << 1);
+    if ((newSize >> 1) <= UINT_MAX - newSize)
+        capacity = newSize + (newSize >> 1);
     else
         capacity = UINT_MAX;
 
@@ -443,7 +454,7 @@ void Parcel::allocateOffset() {
     }
 
     std::uint32_t *offsets = new std::uint32_t[capacity];
-    std::memcpy(offsets, mOffsets, mOffsetsSize);
+    std::memcpy(offsets, mOffsets, mOffsetsSize * sizeof(std::uint32_t));
     mOffsets = offsets;
     mOffsetsCapacity = capacity;
 }
