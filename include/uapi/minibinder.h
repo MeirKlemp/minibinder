@@ -27,11 +27,6 @@ struct minib_ping {
 	__u32 out;
 };
 
-enum minib_object_ref_type {
-	MINIB_PTR,
-	MINIB_HANDLE,
-};
-
 struct minib_object_ref {
 	__aligned_u64 ref;
 	__u32 type;
@@ -51,9 +46,6 @@ struct minib_write_read {
 	__u32 read_consumed;
 	__aligned_u64 read_buffer;
 };
-
-#define MINIB_DEFAULT_WRITE_READ_SIZE 256
-#define MINIB_MAX_WRITE_READ_SIZE (MINIB_DEFAULT_WRITE_READ_SIZE * 4)
 
 #define MINIB_IOCTL_MAGIC 'b'
 

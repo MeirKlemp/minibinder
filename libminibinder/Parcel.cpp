@@ -1,0 +1,363 @@
+#include <minibinder/Parcel.h>
+
+#include <minibinder/Binder.h>
+#include <minibinder/ThreadContext.h>
+
+#include <uapi/minibinder.h>
+
+#include <format>
+#include <stdexcept>
+#include <utility>
+
+namespace minibinder {
+
+Parcel::Parcel(const std::uint8_t *buffer, std::uint32_t size,
+               const std::uint32_t *offsets, std::uint32_t offsetsSize,
+               FreeDataBuffer *freeDataBuffer)
+    : mBorrowed{ { buffer, size }, { offsets, offsetsSize }, freeDataBuffer },
+      mSize(size), mDataPos(0) {
+    if (size % ALIGNMENT != 0 || (!buffer && size)) {
+        releaseBorrowed();
+        throw std::invalid_argument("Parcel: bad borrowed parcel");
+    }
+}
+
+Parcel::Parcel(std::uint32_t capacity) : mData(alignUp(capacity)) {
+}
+
+Parcel::Parcel(const Parcel &other)
+    : mData(other.dataSpan().begin(), other.dataSpan().end()),
+      mOffsets(other.offsetsSpan().begin(), other.offsetsSpan().end()),
+      mSize(other.mSize), mDataPos(other.mDataPos) {
+}
+
+Parcel::Parcel(Parcel &&other) noexcept {
+    swap(other);
+}
+
+Parcel &Parcel::operator=(Parcel other) noexcept {
+    swap(other);
+    return *this;
+}
+
+Parcel::~Parcel() {
+    releaseBorrowed();
+}
+
+void Parcel::swap(Parcel &other) noexcept {
+    std::swap(mData, other.mData);
+    std::swap(mOffsets, other.mOffsets);
+    std::swap(mBorrowed, other.mBorrowed);
+    std::swap(mSize, other.mSize);
+    std::swap(mDataPos, other.mDataPos);
+}
+
+bool Parcel::isBorrowed() const {
+    return mBorrowed.data.data() != nullptr;
+}
+
+std::span<const std::uint8_t> Parcel::dataSpan() const {
+    return { data(), mSize };
+}
+
+std::span<const std::uint32_t> Parcel::offsetsSpan() const {
+    return { offsets(), offsetsSize() };
+}
+
+const std::uint8_t *Parcel::data() const {
+    return isBorrowed() ? mBorrowed.data.data() : mData.data();
+}
+
+void Parcel::ensureCapacity(std::uint32_t required) {
+    makeOwned();
+    if (required <= mData.size())
+        return;
+    std::uint64_t grown = static_cast<std::uint64_t>(required) + required / 2;
+    mData.resize(alignUp(
+        static_cast<std::uint32_t>(std::min<std::uint64_t>(grown, MAX_SIZE))));
+}
+
+void Parcel::makeOwned() {
+    if (!isBorrowed())
+        return;
+    mData.assign(mBorrowed.data.begin(), mBorrowed.data.end());
+    mOffsets.assign(mBorrowed.offsets.begin(), mBorrowed.offsets.end());
+    releaseBorrowed();
+}
+
+void Parcel::releaseBorrowed() {
+    Borrowed mBorrowed = std::exchange(mBorrowed, {});
+    if (mBorrowed.free && mBorrowed.data.data())
+        mBorrowed.free(mBorrowed.data.data());
+}
+
+std::uint32_t Parcel::size() const {
+    return mSize;
+}
+
+std::uint32_t Parcel::capacity() const {
+    return isBorrowed() ? mBorrowed.data.size() : mData.size();
+}
+
+const std::uint32_t *Parcel::offsets() const {
+    return isBorrowed() ? mBorrowed.offsets.data() : mOffsets.data();
+}
+
+std::uint32_t Parcel::offsetsSize() const {
+    return isBorrowed() ? mBorrowed.offsets.size() : mOffsets.size();
+}
+
+std::uint32_t Parcel::dataPosition() const {
+    return mDataPos;
+}
+
+std::uint32_t Parcel::dataAvailable() const {
+    return mSize - mDataPos;
+}
+
+void Parcel::setDataPosition(std::uint32_t pos) {
+    if (pos > mSize)
+        throw std::invalid_argument("setDataPosition: pos greater than size");
+    if (pos % ALIGNMENT != 0)
+        throw std::invalid_argument("setDataPosition: pos is not aligned");
+    mDataPos = pos;
+}
+
+void Parcel::setSize(std::uint32_t size) {
+    if (size > capacity())
+        throw std::invalid_argument("setSize: size greater than capacity");
+    if (size % ALIGNMENT != 0)
+        throw std::invalid_argument("setSize: size is not aligned");
+    mSize = size;
+    mDataPos = std::min(mSize, mDataPos);
+}
+
+std::uint8_t *Parcel::writeInplace(std::uint32_t size) {
+    std::uint32_t start = mDataPos;
+    if (start > MAX_SIZE - size)
+        throw std::length_error("Parcel size is too big");
+    std::uint32_t end = alignUp(start + size);
+
+    ensureCapacity(end);
+    std::uint8_t *cursor = mData.data() + start;
+    std::memset(cursor, 0, end - start);
+
+    mDataPos = end;
+    mSize = std::max(end, mSize);
+    return cursor;
+}
+
+template <class T> void Parcel::writeRaw(const T &val) {
+    std::memcpy(writeInplace(sizeof(val)), &val, sizeof(val));
+}
+
+void Parcel::writeBoolean(bool val) {
+    writeRaw<std::uint8_t>(val);
+}
+
+void Parcel::writeInt8(std::int8_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeUint8(std::uint8_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeInt16(std::int16_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeUint16(std::uint16_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeInt32(std::int32_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeUint32(std::uint32_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeInt64(std::int64_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeUint64(std::uint64_t num) {
+    writeRaw(num);
+}
+
+void Parcel::writeBinderRef(BinderRef ref) {
+    // The driver rejects object refs that are not 8 bytes aligned.
+    std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
+    writeInplace(mDataPos - offset);
+    writeRaw(minib_object_ref{ ref.ref, ref.type, 0 });
+    mOffsets.push_back(offset);
+}
+
+void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
+    writeBinderRef(binder->ref());
+}
+
+template <> void Parcel::writeIntegral(bool val) {
+    writeBoolean(val);
+}
+
+template <> void Parcel::writeIntegral(std::int8_t num) {
+    writeInt8(num);
+}
+
+template <> void Parcel::writeIntegral(std::uint8_t num) {
+    writeUint8(num);
+}
+
+template <> void Parcel::writeIntegral(std::int16_t num) {
+    writeInt16(num);
+}
+
+template <> void Parcel::writeIntegral(std::uint16_t num) {
+    writeUint16(num);
+}
+
+template <> void Parcel::writeIntegral(std::int32_t num) {
+    writeInt32(num);
+}
+
+template <> void Parcel::writeIntegral(std::uint32_t num) {
+    writeUint32(num);
+}
+
+template <> void Parcel::writeIntegral(std::int64_t num) {
+    writeInt64(num);
+}
+
+template <> void Parcel::writeIntegral(std::uint64_t num) {
+    writeUint64(num);
+}
+
+const std::uint8_t *Parcel::readInplace(std::uint32_t size) {
+    if (!size || dataAvailable() < size)
+        return nullptr;
+    const std::uint8_t *cursor = data() + mDataPos;
+    mDataPos = alignUp(mDataPos + size);
+    return cursor;
+}
+
+template <class T> std::optional<T> Parcel::readRaw() {
+    const std::uint8_t *cursor = readInplace(sizeof(T));
+    if (!cursor)
+        return std::nullopt;
+    T val;
+    std::memcpy(&val, cursor, sizeof(val));
+    return val;
+}
+
+std::optional<bool> Parcel::readBoolean() {
+    auto byte = readRaw<std::uint8_t>();
+    if (!byte)
+        return std::nullopt;
+    return *byte != 0;
+}
+
+std::optional<std::int8_t> Parcel::readInt8() {
+    return readRaw<std::int8_t>();
+}
+
+std::optional<std::uint8_t> Parcel::readUint8() {
+    return readRaw<std::uint8_t>();
+}
+
+std::optional<std::int16_t> Parcel::readInt16() {
+    return readRaw<std::int16_t>();
+}
+
+std::optional<std::uint16_t> Parcel::readUint16() {
+    return readRaw<std::uint16_t>();
+}
+
+std::optional<std::int32_t> Parcel::readInt32() {
+    return readRaw<std::int32_t>();
+}
+
+std::optional<std::uint32_t> Parcel::readUint32() {
+    return readRaw<std::uint32_t>();
+}
+
+std::optional<std::int64_t> Parcel::readInt64() {
+    return readRaw<std::int64_t>();
+}
+
+std::optional<std::uint64_t> Parcel::readUint64() {
+    return readRaw<std::uint64_t>();
+}
+
+std::optional<BinderRef> Parcel::readBinderRef() {
+    std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
+    if (offset > mSize ||
+        std::ranges::find(offsetsSpan(), offset) == offsetsSpan().end())
+        return std::nullopt;
+
+    std::uint32_t saved = mDataPos;
+    mDataPos = offset;
+    auto ref = readRaw<minib_object_ref>();
+    if (!ref) {
+        mDataPos = saved;
+        return std::nullopt;
+    }
+    return BinderRef{ ref->ref, ref->type };
+}
+
+std::shared_ptr<Binder> Parcel::readBinder() {
+    auto ref = readBinderRef();
+    if (!ref)
+        return nullptr;
+    return Binder::at(*ref);
+}
+
+template <> std::optional<bool> Parcel::readIntegral() {
+    return readBoolean();
+}
+
+template <> std::optional<int8_t> Parcel::readIntegral() {
+    return readInt8();
+}
+
+template <> std::optional<uint8_t> Parcel::readIntegral() {
+    return readUint8();
+}
+
+template <> std::optional<int16_t> Parcel::readIntegral() {
+    return readInt16();
+}
+
+template <> std::optional<uint16_t> Parcel::readIntegral() {
+    return readUint16();
+}
+
+template <> std::optional<int32_t> Parcel::readIntegral() {
+    return readInt32();
+}
+
+template <> std::optional<uint32_t> Parcel::readIntegral() {
+    return readUint32();
+}
+
+template <> std::optional<int64_t> Parcel::readIntegral() {
+    return readInt64();
+}
+
+template <> std::optional<uint64_t> Parcel::readIntegral() {
+    return readUint64();
+}
+
+std::uint32_t Parcel::alignUp(std::uint32_t pos, std::uint32_t alignment) {
+    return (pos + alignment - 1) / alignment * alignment;
+}
+
+std::ostream &operator<<(std::ostream &os, const Parcel &parcel) {
+    for (std::uint8_t byte : parcel.dataSpan())
+        os << std::format("{:02x} ", byte);
+    return os;
+}
+
+} // namespace minibinder

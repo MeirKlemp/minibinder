@@ -10,9 +10,10 @@ clangd needs one database for two very different builds:
                against its -d argument, which for an out-of-tree module is
                the module directory, NOT the kernel tree.
 
-  everything   plain gcc, with the flags common.mk defines.  There is no
-  else         .cmd trail to recover, so the entries are synthesised from the
-               same include paths common.mk uses.
+  everything   g++ (libminibinder/, samples/: C++) or gcc (libminibinder_old/,
+  else         tests/, samples_old/: C), with the flags common.mk and the per-directory
+               Makefiles define.  There is no .cmd trail to recover, so the
+               entries are synthesised from the same include paths.
 
 Run via "make cc".  Re-run when include paths or kernel flags change; not
 needed for ordinary edits.
@@ -49,17 +50,26 @@ with tempfile.NamedTemporaryFile(suffix='.json') as tmp:
                 if e['file'].startswith(TOP + os.sep)]
 
 # ---- userspace ----------------------------------------------------------
-# mirrors CPPFLAGS/CFLAGS/WARNINGS in common.mk
-base = ['gcc', '-Wall', '-Wextra', '-O2', '-g',
-        '-I%s/libminibinder/include' % TOP,
-        '-I%s/include' % TOP]
+# mirrors WARNINGS/CFLAGS/CXXFLAGS/CXXSTD/CPPFLAGS in common.mk and the
+# CPPFLAGS each directory's Makefile adds
+flags = ['-Wall', '-Wextra', '-O2', '-g', '-I%s/include' % TOP]
+lib = ['-I%s/libminibinder/include' % TOP]
+old = ['-I%s/libminibinder_old/include' % TOP]
 
-for pattern in ('libminibinder/*.c', 'tests/*.c', 'samples/*.c'):
+cxx = ['g++', '-std=c++20'] + flags + lib
+c_old = ['gcc'] + flags + old
+
+for pattern, cmd in (('libminibinder/*.cpp', cxx),
+                     ('libminibinder_old/*.c', c_old),
+                     ('tests/*.c', c_old),
+                     ('samples/*.cpp', cxx),
+                     ('samples_old/*.c', c_old)):
     for src in sorted(glob.glob(os.path.join(TOP, pattern))):
         entries.append({
             'directory': TOP,
             'file': src,
-            'command': ' '.join(base + ['-c', '-o', src[:-2] + '.o', src]),
+            'command': ' '.join(cmd + ['-c', '-o',
+                                       os.path.splitext(src)[0] + '.o', src]),
         })
 
 out = os.path.join(TOP, 'compile_commands.json')

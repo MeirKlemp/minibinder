@@ -8,9 +8,9 @@
 # The tree has two styles, and each half is checked against its own rules:
 #
 #   driver/, include/uapi/            kernel style, clang-format + checkpatch
-#   libminibinder/, tests/, samples/  4-space attached-brace style, clang-format
-#                                     only -- checkpatch enforces kernel style
-#                                     and has nothing to say about userspace
+#   libminibinder/, samples/ (C++),   4-space attached-brace style, clang-format
+#   libminibinder_old/, tests/,       only -- checkpatch enforces kernel style
+#   samples_old/                      and has nothing to say about userspace
 #
 # In --staged mode checkpatch runs in patch mode, so it only judges the lines
 # the commit actually adds. Elsewhere it runs in whole-file mode, which also
@@ -36,7 +36,7 @@ CHECKPATCH=${CHECKPATCH:-$KDIR/scripts/checkpatch.pl}
 
 # checkpatch applies to the kernel-style half only.
 KERNEL_PATHS=(driver include/uapi)
-USER_PATHS=(libminibinder tests samples)
+USER_PATHS=(libminibinder libminibinder_old tests samples samples_old)
 
 # FILE_PATH_CHANGES asks whether MAINTAINERS needs updating, which fires on
 # every added file and means nothing out of tree.
@@ -53,7 +53,7 @@ case ${1-} in
 	;;
 esac
 
-# List the .c/.h files under the given pathspecs that this run should judge:
+# List the C/C++ sources and headers under the given pathspecs that this run should judge:
 # what the commit touches in --staged mode, everything tracked or newly added
 # otherwise.
 list_files()
@@ -62,7 +62,7 @@ list_files()
 		git diff --cached --name-only --diff-filter=ACMR -z -- "$@"
 	else
 		git ls-files -z --cached --others --exclude-standard -- "$@"
-	fi | tr '\0' '\n' | grep -E '\.[ch]$'
+	fi | tr '\0' '\n' | grep -E '\.(c|h|cpp|cc|hpp|hh)$'
 }
 
 mapfile -t kfiles < <(list_files "${KERNEL_PATHS[@]}")

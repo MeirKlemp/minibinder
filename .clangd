@@ -51,3 +51,24 @@ CompileFlags:
     - -Wp,-MMD,*
 Diagnostics:
   UnusedIncludes: None
+---
+# libminibinder is written in C++. Headers have no compile_commands.json
+# entry of their own, so clangd borrows one from the nearest source -- which
+# may be a C file in libminibinder_old/ or tests/ -- and would parse them as
+# C ("unknown type name 'class'"). Force C++ for every header in the C++
+# directories, libminibinder/ and samples/. libminibinder_old/ and
+# samples_old/ are the original C code and stay C.
+If:
+  PathMatch: (libminibinder|samples)/.*\.(h|hh|hpp|hxx)
+CompileFlags:
+  Remove: [-x]
+  # -I paths are relative to the compile directory (the top of the tree)
+  # and mirror the CPPFLAGS in libminibinder/Makefile.
+  Add: [-xc++-header, -std=c++20, -Ilibminibinder/include]
+---
+# C++ sources get a real entry from "make cc"; this covers new files that
+# have not been added to compile_commands.json yet.
+If:
+  PathMatch: (libminibinder|samples)/.*\.(cc|cpp|cxx)
+CompileFlags:
+  Add: [-std=c++20, -Ilibminibinder/include]
