@@ -29,19 +29,19 @@ ThreadContext::Impl &ThreadContext::impl() {
     return s;
 }
 
-static std::shared_ptr<Parcel> createIpcParcel(struct minib_transaction_data &td) {
+static std::unique_ptr<Parcel> createIpcParcel(struct minib_transaction_data &td) {
     if (!td.size)
         return nullptr;
 
     const std::uint8_t *base = ProcessState::base();
     const std::uint8_t *buffer = base + td.buffer;
     auto *offsets = reinterpret_cast<const std::uint32_t *>(base + td.offsets);
-    return std::make_shared<Parcel>(buffer, td.size, offsets, td.nr_offsets,
+    return std::make_unique<Parcel>(buffer, td.size, offsets, td.nr_offsets,
                                     ThreadContext::freeBuffer);
 }
 
-std::shared_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t code,
-                                                std::shared_ptr<const Parcel> data,
+std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t code,
+                                                std::unique_ptr<Parcel> data,
                                                 std::uint32_t flags) {
     Impl &s = impl();
     struct minib_transaction_data td;
@@ -149,7 +149,7 @@ void ThreadContext::writeCommand(std::uint32_t cmd, void *buffer,
     flushCommandsIfNeeded();
 }
 
-std::shared_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
+std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
     Impl &s = impl();
 
     while (true) {
@@ -233,8 +233,8 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         s.mCallingPid = td.sender_pid;
         s.mCallingUid = td.sender_euid;
         auto data = createIpcParcel(td);
-        auto reply = binder->transact(td.code, data, td.flags);
-        if (!replyTransaction(reply))
+        auto reply = binder->transact(td.code, std::move(data), td.flags);
+        if (!replyTransaction(std::move(reply)))
             return;
         s.mCallingPid = std::nullopt;
         s.mCallingUid = std::nullopt;
@@ -267,7 +267,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     }
 }
 
-bool ThreadContext::replyTransaction(std::shared_ptr<const Parcel> reply) {
+bool ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
     Impl &s = impl();
     struct minib_transaction_data td;
     std::memset(&td, 0, sizeof(td));

@@ -11,7 +11,7 @@ using namespace minibinder;
 
 class PongService : public Binder {
 
-    std::shared_ptr<Parcel> transact(uint32_t code, std::shared_ptr<Parcel> data,
+    std::unique_ptr<Parcel> transact(uint32_t code, std::unique_ptr<Parcel> data,
                                      uint32_t flags) override {
         std::cout << "PongService: transaction from "
                   << *ThreadContext::callingUid() << ':'

@@ -15,8 +15,8 @@ class Parcel;
 
 class MINIB_API ThreadContext final {
   public:
-    static std::shared_ptr<Parcel> transact(BinderRef ref, std::uint32_t code,
-                                            std::shared_ptr<const Parcel> data,
+    static std::unique_ptr<Parcel> transact(BinderRef ref, std::uint32_t code,
+                                            std::unique_ptr<Parcel> data,
                                             std::uint32_t flags);
     static void freeBuffer(const std::uint8_t *buffer);
     static void acquireBinder(BinderRef ref);
@@ -35,11 +35,11 @@ class MINIB_API ThreadContext final {
 
   private:
     static void writeCommand(std::uint32_t cmd, void *buffer, std::size_t size);
-    static std::shared_ptr<Parcel> waitForResponse(bool onlyConfirm = false);
+    static std::unique_ptr<Parcel> waitForResponse(bool onlyConfirm = false);
     static void flushCommandsIfNeeded();
     static int talkWithDriver(bool doRecieve = true);
     static void executeCommand(std::uint32_t cmd);
-    static bool replyTransaction(std::shared_ptr<const Parcel> reply);
+    static bool replyTransaction(std::unique_ptr<Parcel> reply);
     static void loadErrorReason();
 
   private:

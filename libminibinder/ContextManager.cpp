@@ -12,10 +12,10 @@ ContextManagerProxy::ContextManagerProxy()
 
 bool ContextManagerProxy::registerService(std::string_view name,
                                           std::shared_ptr<Binder> service) {
-    auto data = std::make_shared<Parcel>();
+    auto data = std::make_unique<Parcel>();
     data->writeRange(name);
     data->writeBinder(service);
-    auto result = mContextBinder->transact(0, data, 0);
+    auto result = mContextBinder->transact(0, std::move(data), 0);
     if (!result)
         return false;
     auto success = result->readBoolean();
@@ -23,9 +23,9 @@ bool ContextManagerProxy::registerService(std::string_view name,
 }
 
 std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
-    auto data = std::make_shared<Parcel>();
+    auto data = std::make_unique<Parcel>();
     data->writeRange(name);
-    auto result = mContextBinder->transact(1, data, 0);
+    auto result = mContextBinder->transact(1, std::move(data), 0);
     if (!result)
         return nullptr;
     return result->readBinder();

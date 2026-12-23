@@ -51,8 +51,8 @@ class ContextManagerImpl : public ContextManager {
 
   private:
     class ContextManagerBinder : public Binder {
-        std::shared_ptr<Parcel> transact(uint32_t code,
-                                         std::shared_ptr<Parcel> data,
+        std::unique_ptr<Parcel> transact(uint32_t code,
+                                         std::unique_ptr<Parcel> data,
                                          uint32_t flags) override {
             if (!data)
                 return nullptr;
@@ -67,7 +67,7 @@ class ContextManagerImpl : public ContextManager {
 
                 bool success = Services::registerService(*name, service);
 
-                auto result = std::make_shared<Parcel>();
+                auto result = std::make_unique<Parcel>();
                 result->writeBoolean(success);
                 return result;
             }
@@ -80,7 +80,7 @@ class ContextManagerImpl : public ContextManager {
                 if (!service)
                     return nullptr;
 
-                auto result = std::make_shared<Parcel>();
+                auto result = std::make_unique<Parcel>();
                 result->writeBinder(service);
                 return result;
             }
