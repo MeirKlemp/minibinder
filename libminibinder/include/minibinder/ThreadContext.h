@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <unistd.h>
 
 namespace minibinder {
 
@@ -28,8 +29,8 @@ class MINIB_API ThreadContext final {
 
     static bool isLooper();
     static int error();
-    static std::optional<std::uint32_t> callingPid();
-    static std::optional<std::uint32_t> callingUid();
+    static pid_t callingPid();
+    static uid_t callingUid();
 
     ThreadContext() = delete;
 

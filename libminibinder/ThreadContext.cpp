@@ -12,16 +12,14 @@
 namespace minibinder {
 
 struct ThreadContext::Impl {
-    std::unique_ptr<Parcel> mOut =
-        std::make_unique<Parcel>(MINIB_DEFAULT_WRITE_READ_SIZE);
-    std::unique_ptr<Parcel> mIn =
-        std::make_unique<Parcel>(MINIB_DEFAULT_WRITE_READ_SIZE);
+    Parcel mOut = Parcel(MINIB_DEFAULT_WRITE_READ_SIZE);
+    Parcel mIn = Parcel(MINIB_DEFAULT_WRITE_READ_SIZE);
 
-    bool mLooper = false;
-    bool mSendingTransaction = false;
-    int mError = 0;
-    std::optional<std::uint32_t> mCallingPid = 0;
-    std::optional<std::uint32_t> mCallingUid = 0;
+    bool looper = false;
+    bool sendingTransaction = false;
+    int lastError = 0;
+    pid_t callingPid = getpid();
+    uid_t callingUid = getuid();
 };
 
 ThreadContext::Impl &ThreadContext::impl() {
@@ -46,7 +44,7 @@ std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t cod
     Impl &s = impl();
     struct minib_transaction_data td;
 
-    s.mSendingTransaction = true;
+    s.sendingTransaction = true;
     std::memset(&td, 0, sizeof(td));
     td.target.ref = ref.ref;
     td.target.type = ref.type;
@@ -59,7 +57,7 @@ std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t cod
 
     writeCommand(MBC_TRANSACTION, &td, sizeof(td));
     auto response = waitForResponse();
-    s.mSendingTransaction = false;
+    s.sendingTransaction = false;
     return response;
 }
 
@@ -67,8 +65,8 @@ void ThreadContext::freeBuffer(const std::uint8_t *buffer) {
     Impl &s = impl();
     struct minib_free_buffer fb{ static_cast<uintptr_t>(buffer -
                                                         ProcessState::base()) };
-    s.mOut->writeUint32(MBC_FREE_BUFFER);
-    std::uint8_t *dest = s.mOut->writeInplace(sizeof(fb));
+    s.mOut.writeUint32(MBC_FREE_BUFFER);
+    std::uint8_t *dest = s.mOut.writeInplace(sizeof(fb));
     std::memcpy(dest, &fb, sizeof(fb));
     flushCommandsIfNeeded();
 }
@@ -92,13 +90,13 @@ bool ThreadContext::setContextManager(BinderRef ref) {
 
 void ThreadContext::enterThreadPool() {
     Impl &s = impl();
-    s.mLooper = true;
+    s.looper = true;
     writeCommand(MBC_ENTER_LOOPER, nullptr, 0);
-    while (s.mLooper) {
+    while (s.looper) {
         if (talkWithDriver())
             break;
 
-        auto cmd = s.mIn->readUint32();
+        auto cmd = s.mIn.readUint32();
         if (!cmd)
             continue;
 
@@ -108,7 +106,7 @@ void ThreadContext::enterThreadPool() {
 
 void ThreadContext::exitThreadPool() {
     Impl &s = impl();
-    s.mLooper = false;
+    s.looper = false;
     writeCommand(MBC_EXIT_LOOPER, nullptr, 0);
 }
 
@@ -118,32 +116,32 @@ void ThreadContext::flushCommands() {
 
 void ThreadContext::flushCommandsIfNeeded() {
     Impl &s = impl();
-    if (!s.mLooper && !s.mSendingTransaction)
+    if (!s.looper && !s.sendingTransaction)
         flushCommands();
 }
 
 bool ThreadContext::isLooper() {
-    return impl().mLooper;
+    return impl().looper;
 }
 
 int ThreadContext::error() {
-    return impl().mError;
+    return impl().lastError;
 }
 
-std::optional<std::uint32_t> ThreadContext::callingPid() {
-    return impl().mCallingPid;
+pid_t ThreadContext::callingPid() {
+    return impl().callingPid;
 }
 
-std::optional<std::uint32_t> ThreadContext::callingUid() {
-    return impl().mCallingUid;
+uid_t ThreadContext::callingUid() {
+    return impl().callingUid;
 }
 
 void ThreadContext::writeCommand(std::uint32_t cmd, void *buffer,
                                  std::size_t size) {
     Impl &s = impl();
-    s.mOut->writeUint32(cmd);
+    s.mOut.writeUint32(cmd);
     if (size) {
-        std::uint8_t *dest = s.mOut->writeInplace(size);
+        std::uint8_t *dest = s.mOut.writeInplace(size);
         std::memcpy(dest, buffer, size);
     }
     flushCommandsIfNeeded();
@@ -156,7 +154,7 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
         if (talkWithDriver())
             return nullptr;
 
-        auto cmd = s.mIn->readUint32();
+        auto cmd = s.mIn.readUint32();
         if (!cmd)
             continue;
 
@@ -168,7 +166,7 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
         }
         case MBR_REPLY: {
             struct minib_transaction_data td;
-            const uint8_t *src = s.mIn->readInplace(sizeof(td));
+            const uint8_t *src = s.mIn.readInplace(sizeof(td));
             if (!src)
                 throw "MBR_REPLY command payload is null";
             std::memcpy(&td, src, sizeof(td));
@@ -191,15 +189,15 @@ int ThreadContext::talkWithDriver(bool doReceive) {
     Impl &s = impl();
     int fd = ProcessState::fd();
     struct minib_write_read wr = {
-        .write_size = s.mOut->size(),
+        .write_size = s.mOut.size(),
         .write_consumed = 0,
-        .write_buffer = reinterpret_cast<std::uintptr_t>(s.mOut->data()),
-        .read_size = s.mIn->capacity(),
+        .write_buffer = reinterpret_cast<std::uintptr_t>(s.mOut.data()),
+        .read_size = s.mIn.capacity(),
         .read_consumed = 0,
-        .read_buffer = reinterpret_cast<std::uintptr_t>(s.mIn->data()),
+        .read_buffer = reinterpret_cast<std::uintptr_t>(s.mIn.data()),
     };
 
-    if (!doReceive || s.mIn->size())
+    if (!doReceive || s.mIn.size())
         wr.read_size = 0;
     if (!wr.write_size && !wr.read_size)
         return 0;
@@ -207,10 +205,10 @@ int ThreadContext::talkWithDriver(bool doReceive) {
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
         return -errno;
 
-    s.mOut->setDataPosition(0);
-    s.mOut->setSize(0);
-    s.mIn->setDataPosition(0);
-    s.mIn->setSize(wr.read_consumed);
+    s.mOut.setDataPosition(0);
+    s.mOut.setSize(0);
+    s.mIn.setDataPosition(0);
+    s.mIn.setSize(wr.read_consumed);
     return 0;
 }
 
@@ -219,30 +217,33 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     Impl &s = impl();
     std::uint32_t cmdSize = _IOC_SIZE(cmd);
 
-    if (s.mIn->dataAvailable() < cmdSize)
+    if (s.mIn.dataAvailable() < cmdSize)
         return;
 
     switch (cmd) {
     case MBR_TRANSACTION: {
         struct minib_transaction_data td;
-        const uint8_t *src = s.mIn->readInplace(sizeof(td));
+        const uint8_t *src = s.mIn.readInplace(sizeof(td));
         std::memcpy(&td, src, sizeof(td));
         auto binder = Binder::at({ td.target.ref, td.target.type });
         if (!binder)
-            return;
-        s.mCallingPid = td.sender_pid;
-        s.mCallingUid = td.sender_euid;
+            throw;
+        pid_t origCallingPid = s.callingPid;
+        uid_t origCallingUid = s.callingUid;
+        s.callingPid = td.sender_pid;
+        s.callingUid = td.sender_euid;
         auto data = createIpcParcel(td);
         auto reply = binder->transact(td.code, std::move(data), td.flags);
-        if (!replyTransaction(std::move(reply)))
-            return;
-        s.mCallingPid = std::nullopt;
-        s.mCallingUid = std::nullopt;
+        bool ok = replyTransaction(std::move(reply));
+        s.callingPid = origCallingPid;
+        s.callingUid = origCallingUid;
+        if (!ok)
+            throw;
         break;
     }
     case MBR_ACQUIRE: {
         struct minib_object_ref ref;
-        const uint8_t *src = s.mIn->readInplace(sizeof(ref));
+        const uint8_t *src = s.mIn.readInplace(sizeof(ref));
         std::memcpy(&ref, src, sizeof(ref));
         auto binder = Binder::at({ ref.ref, ref.type });
         if (!binder)
@@ -253,7 +254,7 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
     }
     case MBR_RELEASE: {
         struct minib_object_ref ref;
-        const uint8_t *src = s.mIn->readInplace(sizeof(ref));
+        const uint8_t *src = s.mIn.readInplace(sizeof(ref));
         std::memcpy(&ref, src, sizeof(ref));
         auto binder = Binder::at({ ref.ref, ref.type });
         if (!binder)
@@ -282,7 +283,7 @@ bool ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
 
     writeCommand(MBC_REPLY, &td, sizeof(td));
     waitForResponse(/* onlyConfirm = */ true);
-    if (s.mError)
+    if (s.lastError)
         return false;
     return true;
 }
@@ -290,10 +291,10 @@ bool ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
 void ThreadContext::loadErrorReason() {
     Impl &s = impl();
     int err = 0;
-    s.mError = 0;
+    s.lastError = 0;
     if (ioctl(ProcessState::fd(), MINIB_GET_EXTENDED_ERROR, &err) < 0)
         return;
-    s.mError = err;
+    s.lastError = err;
 }
 
 } // namespace minibinder
