@@ -47,11 +47,11 @@ A service that sends back whatever it receives (from the `cpplib` branch):
 
 ```cpp
 class PongService : public Binder {
-    std::shared_ptr<Parcel> transact(uint32_t code, std::shared_ptr<Parcel> data,
+    std::unique_ptr<Parcel> transact(uint32_t code, std::unique_ptr<Parcel> data,
                                      uint32_t flags) override {
-        std::cout << "call from " << *ThreadContext::callingUid() << ':'
-                  << *ThreadContext::callingPid() << std::endl;
-        return data;
+        std::cout << "call from " << ThreadContext::callingUid() << ':'
+                  << ThreadContext::callingPid() << std::endl;
+        return std::move(data);
     }
 };
 
