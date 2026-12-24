@@ -1645,11 +1645,7 @@ static int minib_queue_transaction(struct minib_thread *thread,
 	td->target.type = MINIB_PTR;
 	td->target.__pad = 0;
 
-	if (td->size == 0) {
-		td->buffer = 0;
-		td->offsets = 0;
-		td->nr_offsets = 0;
-	} else {
+	if (td->size > 0) {
 		off = minib_copy_transaction_payload(target->proc, t);
 		if (off < 0) {
 			err = off;
@@ -1798,11 +1794,7 @@ static int minib_queue_reply(struct minib_thread *thread,
 	}
 	minib_init_transaction_todo(reply_todo, MBR_REPLY, reply);
 
-	if (td->size == 0) {
-		td->buffer = 0;
-		td->offsets = 0;
-		td->nr_offsets = 0;
-	} else {
+	if (td->size > 0) {
 		off = minib_copy_transaction_payload(target->proc, reply);
 		if (off < 0) {
 			err = off;
