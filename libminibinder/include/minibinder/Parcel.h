@@ -41,11 +41,14 @@ class MINIB_API Parcel final {
     std::uint32_t offsetsSize() const;
     std::uint32_t dataPosition() const;
     std::uint32_t dataAvailable() const;
+    std::int32_t error() const;
 
     // New position must be less or equal to size.
     void setDataPosition(std::uint32_t pos);
     // New size must be less or equal to capacity.
     void setSize(std::uint32_t size);
+    void setError(std::int32_t error);
+    void clearError();
 
     void writeBoolean(bool val);
     void writeInt8(std::int8_t num);
@@ -158,6 +161,7 @@ class MINIB_API Parcel final {
 
     std::uint32_t mSize;
     std::uint32_t mDataPos;
+    std::int32_t mError;
 };
 
 }; // namespace minibinder

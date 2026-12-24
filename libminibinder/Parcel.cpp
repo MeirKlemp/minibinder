@@ -15,7 +15,7 @@ Parcel::Parcel(const std::uint8_t *buffer, std::uint32_t size,
                const std::uint32_t *offsets, std::uint32_t offsetsSize,
                FreeDataBuffer *freeDataBuffer)
     : mBorrowed{ { buffer, size }, { offsets, offsetsSize }, freeDataBuffer },
-      mSize(size), mDataPos(0) {
+      mSize(size), mDataPos(0), mError(0) {
     if (size % ALIGNMENT != 0 || (!buffer && size)) {
         releaseBorrowed();
         throw std::invalid_argument("Parcel: bad borrowed parcel");
@@ -28,7 +28,7 @@ Parcel::Parcel(std::uint32_t capacity) : mData(alignUp(capacity)) {
 Parcel::Parcel(const Parcel &other)
     : mData(other.dataSpan().begin(), other.dataSpan().end()),
       mOffsets(other.offsetsSpan().begin(), other.offsetsSpan().end()),
-      mSize(other.mSize), mDataPos(other.mDataPos) {
+      mSize(other.mSize), mDataPos(other.mDataPos), mError(other.mError) {
 }
 
 Parcel::Parcel(Parcel &&other) noexcept {
@@ -48,6 +48,7 @@ void Parcel::swap(Parcel &other) noexcept {
     std::swap(mData, other.mData);
     std::swap(mOffsets, other.mOffsets);
     std::swap(mBorrowed, other.mBorrowed);
+    std::swap(mError, other.mError);
     std::swap(mSize, other.mSize);
     std::swap(mDataPos, other.mDataPos);
 }
@@ -115,6 +116,10 @@ std::uint32_t Parcel::dataAvailable() const {
     return mSize - mDataPos;
 }
 
+std::int32_t Parcel::error() const {
+    return mError;
+}
+
 void Parcel::setDataPosition(std::uint32_t pos) {
     if (pos > mSize)
         throw std::invalid_argument("setDataPosition: pos greater than size");
@@ -130,6 +135,14 @@ void Parcel::setSize(std::uint32_t size) {
         throw std::invalid_argument("setSize: size is not aligned");
     mSize = size;
     mDataPos = std::min(mSize, mDataPos);
+}
+
+void Parcel::setError(std::int32_t error) {
+    mError = error;
+}
+
+void Parcel::clearError() {
+    setError(0);
 }
 
 std::uint8_t *Parcel::writeInplace(std::uint32_t size) {

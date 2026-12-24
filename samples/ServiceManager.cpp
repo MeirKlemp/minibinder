@@ -54,39 +54,47 @@ class ContextManagerImpl : public ContextManager {
         std::unique_ptr<Parcel> transact(uint32_t code,
                                          std::unique_ptr<Parcel> data,
                                          uint32_t flags) override {
-            if (!data)
-                return nullptr;
+            auto result = std::make_unique<Parcel>();
+
+            if (!data) {
+                result->setError(-EINVAL);
+                return result;
+            }
+
             switch (code) {
             case 0: {
                 auto name = data->readRange<std::string>();
-                if (!name)
-                    return nullptr;
+                if (!name) {
+                    result->setError(-EINVAL);
+                    return result;
+                }
                 auto service = data->readBinder();
-                if (!service)
-                    return nullptr;
+                if (!service) {
+                    result->setError(-EINVAL);
+                    return result;
+                }
 
                 bool success = Services::registerService(*name, service);
 
-                auto result = std::make_unique<Parcel>();
                 result->writeBoolean(success);
-                return result;
+                break;
             }
             case 1: {
                 auto name = data->readRange<std::string>();
-                if (!name)
-                    return nullptr;
+                if (!name) {
+                    result->setError(-EINVAL);
+                    return result;
+                }
 
                 auto service = Services::getService(*name);
-                if (!service)
-                    return nullptr;
+                if (service)
+                    result->writeBinder(service);
+                break;
+            }
+            default: result->setError(-ENOTTY); break;
+            }
 
-                auto result = std::make_unique<Parcel>();
-                result->writeBinder(service);
-                return result;
-            }
-            default: return nullptr;
-            }
-            return nullptr;
+            return result;
         }
     };
 };

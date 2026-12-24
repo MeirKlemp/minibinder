@@ -28,7 +28,6 @@ class MINIB_API ThreadContext final {
     static void flushCommands();
 
     static bool isLooper();
-    static int error();
     static pid_t callingPid();
     static uid_t callingUid();
 
@@ -38,10 +37,10 @@ class MINIB_API ThreadContext final {
     static void writeCommand(std::uint32_t cmd, void *buffer, std::size_t size);
     static std::unique_ptr<Parcel> waitForResponse(bool onlyConfirm = false);
     static void flushCommandsIfNeeded();
-    static int talkWithDriver(bool doRecieve = true);
+    static std::int32_t talkWithDriver(bool doRecieve = true);
     static void executeCommand(std::uint32_t cmd);
     static bool replyTransaction(std::unique_ptr<Parcel> reply);
-    static void loadErrorReason();
+    static std::int32_t loadErrorReason();
 
   private:
     struct Impl;

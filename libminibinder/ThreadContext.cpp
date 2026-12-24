@@ -17,7 +17,6 @@ struct ThreadContext::Impl {
 
     bool looper = false;
     bool sendingTransaction = false;
-    int lastError = 0;
     pid_t callingPid = getpid();
     uid_t callingUid = getuid();
 };
@@ -28,23 +27,29 @@ ThreadContext::Impl &ThreadContext::impl() {
 }
 
 static std::unique_ptr<Parcel> createIpcParcel(struct minib_transaction_data &td) {
-    if (!td.size)
-        return nullptr;
+    std::unique_ptr<Parcel> parcel;
 
-    const std::uint8_t *base = ProcessState::base();
-    const std::uint8_t *buffer = base + td.buffer;
-    auto *offsets = reinterpret_cast<const std::uint32_t *>(base + td.offsets);
-    return std::make_unique<Parcel>(buffer, td.size, offsets, td.nr_offsets,
-                                    ThreadContext::freeBuffer);
+    if (td.size) {
+        const std::uint8_t *base = ProcessState::base();
+        const std::uint8_t *buffer = base + td.buffer;
+        auto *offsets = reinterpret_cast<const std::uint32_t *>(base + td.offsets);
+        parcel = std::make_unique<Parcel>(buffer, td.size, offsets, td.nr_offsets,
+                                          ThreadContext::freeBuffer);
+    } else {
+        parcel = std::make_unique<Parcel>();
+        parcel->setError(td.buffer);
+    }
+
+    return parcel;
 }
 
 std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t code,
                                                 std::unique_ptr<Parcel> data,
                                                 std::uint32_t flags) {
     Impl &s = impl();
-    struct minib_transaction_data td;
-
     s.sendingTransaction = true;
+
+    struct minib_transaction_data td;
     std::memset(&td, 0, sizeof(td));
     td.target.ref = ref.ref;
     td.target.type = ref.type;
@@ -57,6 +62,7 @@ std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t cod
 
     writeCommand(MBC_TRANSACTION, &td, sizeof(td));
     auto response = waitForResponse();
+
     s.sendingTransaction = false;
     return response;
 }
@@ -124,10 +130,6 @@ bool ThreadContext::isLooper() {
     return impl().looper;
 }
 
-int ThreadContext::error() {
-    return impl().lastError;
-}
-
 pid_t ThreadContext::callingPid() {
     return impl().callingPid;
 }
@@ -149,10 +151,11 @@ void ThreadContext::writeCommand(std::uint32_t cmd, void *buffer,
 
 std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
     Impl &s = impl();
+    std::int32_t error = 0;
 
-    while (true) {
-        if (talkWithDriver())
-            return nullptr;
+    while (!error) {
+        if ((error = talkWithDriver()))
+            break;
 
         auto cmd = s.mIn.readUint32();
         if (!cmd)
@@ -174,8 +177,8 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
         }
         case MBR_DEAD_REPLY:
         case MBR_FAILED_REPLY: {
-            loadErrorReason();
-            return nullptr;
+            error = loadErrorReason();
+            break;
         }
         default: {
             executeCommand(*cmd);
@@ -183,9 +186,13 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
         }
         }
     }
+
+    auto errorParcel = std::make_unique<Parcel>();
+    errorParcel->setError(error);
+    return errorParcel;
 }
 
-int ThreadContext::talkWithDriver(bool doReceive) {
+std::int32_t ThreadContext::talkWithDriver(bool doReceive) {
     Impl &s = impl();
     int fd = ProcessState::fd();
     struct minib_write_read wr = {
@@ -269,32 +276,31 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
 }
 
 bool ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
-    Impl &s = impl();
     struct minib_transaction_data td;
     std::memset(&td, 0, sizeof(td));
 
-    bool emptyReply = reply == nullptr || reply->size() == 0;
-    if (!emptyReply) {
-        td.buffer = reinterpret_cast<std::uintptr_t>(reply->data());
-        td.size = reply->size();
-        td.offsets = reinterpret_cast<std::uintptr_t>(reply->offsets());
-        td.nr_offsets = reply->offsetsSize();
+    if (reply->error())
+        td.buffer = reply->error();
+    else {
+        bool emptyReply = reply == nullptr || reply->size() == 0;
+        if (!emptyReply) {
+            td.buffer = reinterpret_cast<std::uintptr_t>(reply->data());
+            td.size = reply->size();
+            td.offsets = reinterpret_cast<std::uintptr_t>(reply->offsets());
+            td.nr_offsets = reply->offsetsSize();
+        }
     }
 
     writeCommand(MBC_REPLY, &td, sizeof(td));
-    waitForResponse(/* onlyConfirm = */ true);
-    if (s.lastError)
-        return false;
-    return true;
+    auto errorParcel = waitForResponse(/* onlyConfirm = */ true);
+    return errorParcel == nullptr;
 }
 
-void ThreadContext::loadErrorReason() {
-    Impl &s = impl();
-    int err = 0;
-    s.lastError = 0;
-    if (ioctl(ProcessState::fd(), MINIB_GET_EXTENDED_ERROR, &err) < 0)
-        return;
-    s.lastError = err;
+std::int32_t ThreadContext::loadErrorReason() {
+    std::int32_t error = 0;
+    if (ioctl(ProcessState::fd(), MINIB_GET_EXTENDED_ERROR, &error) < 0)
+        throw;
+    return error;
 }
 
 } // namespace minibinder
