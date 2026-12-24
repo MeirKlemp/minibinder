@@ -86,9 +86,9 @@ void Parcel::makeOwned() {
 }
 
 void Parcel::releaseBorrowed() {
-    Borrowed mBorrowed = std::exchange(mBorrowed, {});
     if (mBorrowed.free && mBorrowed.data.data())
         mBorrowed.free(mBorrowed.data.data());
+    Borrowed mBorrowed = std::exchange(mBorrowed, {});
 }
 
 std::uint32_t Parcel::size() const {
