@@ -3,9 +3,9 @@
 
 #include <minibinder/Export.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
-#include <thread>
 #include <unistd.h>
 
 namespace minibinder {
@@ -22,7 +22,7 @@ class MINIB_API ThreadContext final {
     static void freeBuffer(const std::uint8_t *buffer);
     static void acquireBinder(BinderRef ref);
     static void releaseBinder(BinderRef ref);
-    static bool setContextManager(BinderRef ref);
+    static std::int32_t setContextManager(BinderRef ref);
     static void enterThreadPool();
     static void exitThreadPool();
     static void flushCommands();
@@ -39,7 +39,7 @@ class MINIB_API ThreadContext final {
     static void flushCommandsIfNeeded();
     static std::int32_t talkWithDriver(bool doRecieve = true);
     static void executeCommand(std::uint32_t cmd);
-    static bool replyTransaction(std::unique_ptr<Parcel> reply);
+    static std::int32_t replyTransaction(std::unique_ptr<Parcel> reply);
     static std::int32_t loadErrorReason();
 
   private:

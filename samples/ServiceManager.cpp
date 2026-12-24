@@ -7,6 +7,7 @@
 
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -17,10 +18,10 @@ class ContextManagerImpl : public ContextManager {
 
   public:
     ContextManagerImpl() {
-        bool success = ThreadContext::setContextManager(mBinder->ref());
-        std::cout << "ServiceManager: Registered: " << success << std::endl;
-        if (!success)
-            throw;
+        std::int32_t error = ThreadContext::setContextManager(mBinder->ref());
+        std::cout << "ServiceManager: Registered: " << (error == 0) << std::endl;
+        if (error)
+            throw std::runtime_error("Error registering ContextManager");
     }
 
     bool registerService(std::string_view name,
