@@ -197,7 +197,7 @@ int ThreadContext::talkWithDriver(bool doReceive) {
         .read_buffer = reinterpret_cast<std::uintptr_t>(s.mIn.data()),
     };
 
-    if (!doReceive || s.mIn.size())
+    if (!doReceive || s.mIn.dataAvailable())
         wr.read_size = 0;
     if (!wr.write_size && !wr.read_size)
         return 0;
