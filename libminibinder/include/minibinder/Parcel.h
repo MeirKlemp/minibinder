@@ -17,8 +17,9 @@
 namespace minibinder {
 
 class Binder;
-class BinderRef;
 
+// A parcel keeps the binders in it alive: through the driver's buffer while it is
+// borrowed, and by holding them itself once it owns its data.
 class MINIB_API Parcel final {
   public:
     using FreeDataBuffer = void(const std::uint8_t *data);
@@ -45,7 +46,7 @@ class MINIB_API Parcel final {
 
     // New position must be less or equal to size.
     void setDataPosition(std::uint32_t pos);
-    // New size must be less or equal to capacity.
+    // New size must be less or equal to capacity. Drops the binders past it.
     void setSize(std::uint32_t size);
     void setError(std::int32_t error);
     void clearError();
@@ -59,7 +60,6 @@ class MINIB_API Parcel final {
     void writeUint32(std::uint32_t num);
     void writeInt64(std::int64_t num);
     void writeUint64(std::uint64_t num);
-    void writeBinderRef(BinderRef ref);
     void writeBinder(std::shared_ptr<Binder> binder);
     std::uint8_t *writeInplace(std::uint32_t size);
 
@@ -84,7 +84,6 @@ class MINIB_API Parcel final {
     std::optional<std::uint32_t> readUint32();
     std::optional<std::int64_t> readInt64();
     std::optional<std::uint64_t> readUint64();
-    std::optional<BinderRef> readBinderRef();
     std::shared_ptr<Binder> readBinder();
     const std::uint8_t *readInplace(std::uint32_t size);
 
@@ -99,6 +98,11 @@ class MINIB_API Parcel final {
         std::uint32_t saved = mDataPos;
         auto size = readUint32();
         if (!size) {
+            mDataPos = saved;
+            return false;
+        }
+
+        if (*size > dataAvailable() / sizeof(V)) {
             mDataPos = saved;
             return false;
         }
@@ -152,11 +156,16 @@ class MINIB_API Parcel final {
     void releaseBorrowed();
     void swap(Parcel &other) noexcept;
 
+    std::vector<std::shared_ptr<Binder>> resolveBinders() const;
+    // Drop binders between [start, end).
+    void dropBindersBetween(std::uint32_t start, std::uint32_t end);
+
     template <class T> void writeRaw(const T &val);
     template <class T> std::optional<T> readRaw();
 
     std::vector<uint8_t> mData;
     std::vector<uint32_t> mOffsets;
+    std::vector<std::shared_ptr<Binder>> mBinders;
     Borrowed mBorrowed;
 
     std::uint32_t mSize = 0;

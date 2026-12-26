@@ -5,6 +5,7 @@
 
 #include <uapi/minibinder.h>
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 #include <utility>
@@ -28,6 +29,7 @@ Parcel::Parcel(std::uint32_t capacity) : mData(alignUp(capacity)) {
 Parcel::Parcel(const Parcel &other)
     : mData(other.dataSpan().begin(), other.dataSpan().end()),
       mOffsets(other.offsetsSpan().begin(), other.offsetsSpan().end()),
+      mBinders(other.isBorrowed() ? other.resolveBinders() : other.mBinders),
       mSize(other.mSize), mDataPos(other.mDataPos), mError(other.mError) {
 }
 
@@ -47,6 +49,7 @@ Parcel::~Parcel() {
 void Parcel::swap(Parcel &other) noexcept {
     std::swap(mData, other.mData);
     std::swap(mOffsets, other.mOffsets);
+    std::swap(mBinders, other.mBinders);
     std::swap(mBorrowed, other.mBorrowed);
     std::swap(mError, other.mError);
     std::swap(mSize, other.mSize);
@@ -83,7 +86,41 @@ void Parcel::makeOwned() {
         return;
     mData.assign(mBorrowed.data.begin(), mBorrowed.data.end());
     mOffsets.assign(mBorrowed.offsets.begin(), mBorrowed.offsets.end());
+    mBinders = resolveBinders();
     releaseBorrowed();
+}
+
+std::vector<std::shared_ptr<Binder>> Parcel::resolveBinders() const {
+    std::vector<std::shared_ptr<Binder>> binders;
+    binders.reserve(offsetsSize());
+    for (std::uint32_t offset : offsetsSpan()) {
+        minib_object_ref ref;
+        std::memcpy(&ref, data() + offset, sizeof(ref));
+        binders.push_back(Binder::at({ ref.ref, ref.type }));
+    }
+    return binders;
+}
+
+void Parcel::dropBindersBetween(std::uint32_t start, std::uint32_t end) {
+    auto isInside = [start, end](std::uint32_t offset) {
+        return offset < end && offset + sizeof(minib_object_ref) > start;
+    };
+    if (start >= end)
+        return;
+    if (std::ranges::none_of(offsetsSpan(), isInside))
+        return;
+
+    makeOwned();
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < mOffsets.size(); i++) {
+        if (isInside(mOffsets[i]))
+            continue;
+        mOffsets[kept] = mOffsets[i];
+        mBinders[kept] = std::move(mBinders[i]);
+        kept++;
+    }
+    mOffsets.resize(kept);
+    mBinders.resize(kept);
 }
 
 void Parcel::releaseBorrowed() {
@@ -133,6 +170,7 @@ void Parcel::setSize(std::uint32_t size) {
         throw std::invalid_argument("setSize: size greater than capacity");
     if (size % ALIGNMENT != 0)
         throw std::invalid_argument("setSize: size is not aligned");
+    dropBindersBetween(size, mSize);
     mSize = size;
     mDataPos = std::min(mSize, mDataPos);
 }
@@ -152,6 +190,7 @@ std::uint8_t *Parcel::writeInplace(std::uint32_t size) {
     std::uint32_t end = alignUp(start + size);
 
     ensureCapacity(end);
+    dropBindersBetween(start, std::min(end, mSize));
     std::uint8_t *cursor = mData.data() + start;
     std::memset(cursor, 0, end - start);
 
@@ -200,16 +239,16 @@ void Parcel::writeUint64(std::uint64_t num) {
     writeRaw(num);
 }
 
-void Parcel::writeBinderRef(BinderRef ref) {
+void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
+    if (!binder)
+        throw std::invalid_argument("binder is null");
+    BinderRef ref = binder->ref();
     // The driver rejects object refs that are not 8 bytes aligned.
     std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
     writeInplace(offset - mDataPos);
     writeRaw(minib_object_ref{ ref.ref, ref.type, 0 });
     mOffsets.push_back(offset);
-}
-
-void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
-    writeBinderRef(binder->ref());
+    mBinders.push_back(std::move(binder));
 }
 
 template <> void Parcel::writeIntegral(bool val) {
@@ -304,27 +343,21 @@ std::optional<std::uint64_t> Parcel::readUint64() {
     return readRaw<std::uint64_t>();
 }
 
-std::optional<BinderRef> Parcel::readBinderRef() {
+std::shared_ptr<Binder> Parcel::readBinder() {
     std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
     if (offset > mSize ||
         std::ranges::find(offsetsSpan(), offset) == offsetsSpan().end())
-        return std::nullopt;
+        return nullptr;
 
     std::uint32_t saved = mDataPos;
     mDataPos = offset;
     auto ref = readRaw<minib_object_ref>();
     if (!ref) {
         mDataPos = saved;
-        return std::nullopt;
-    }
-    return BinderRef{ ref->ref, ref->type };
-}
-
-std::shared_ptr<Binder> Parcel::readBinder() {
-    auto ref = readBinderRef();
-    if (!ref)
         return nullptr;
-    return Binder::at(*ref);
+    }
+
+    return Binder::at(BinderRef{ ref->ref, ref->type });
 }
 
 template <> std::optional<bool> Parcel::readIntegral() {
