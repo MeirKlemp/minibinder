@@ -13,7 +13,7 @@ ContextManagerProxy::ContextManagerProxy()
 bool ContextManagerProxy::registerService(std::string_view name,
                                           std::shared_ptr<Binder> service) {
     auto data = std::make_unique<Parcel>();
-    data->writeRange(name);
+    data->writeString(name);
     data->writeBinder(service);
     auto result = mContextBinder->transact(0, std::move(data), 0);
     if (!result || result->error())
@@ -24,7 +24,7 @@ bool ContextManagerProxy::registerService(std::string_view name,
 
 std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
     auto data = std::make_unique<Parcel>();
-    data->writeRange(name);
+    data->writeString(name);
     auto result = mContextBinder->transact(1, std::move(data), 0);
     if (!result || result->error())
         return nullptr;

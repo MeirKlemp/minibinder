@@ -251,6 +251,10 @@ void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
     mBinders.push_back(std::move(binder));
 }
 
+void Parcel::writeString(std::string_view str) {
+    writeRange(str);
+}
+
 template <> void Parcel::writeIntegral(bool val) {
     writeBoolean(val);
 }
@@ -360,6 +364,10 @@ std::shared_ptr<Binder> Parcel::readBinder() {
     return Binder::at(BinderRef{ ref->ref, ref->type });
 }
 
+std::optional<std::string> Parcel::readString() {
+    return readRange<std::string>();
+}
+
 template <> std::optional<bool> Parcel::readIntegral() {
     return readBoolean();
 }
@@ -394,6 +402,53 @@ template <> std::optional<int64_t> Parcel::readIntegral() {
 
 template <> std::optional<uint64_t> Parcel::readIntegral() {
     return readUint64();
+}
+
+template <> void Parcel::writeParcelable(const Parcel &parcel) {
+    if (&parcel == this) {
+        writeParcelable(Parcel(parcel));
+        return;
+    }
+
+    writeUint32(parcel.size());
+    writeInt32(parcel.error());
+
+    // Keeps the binders inside aligned.
+    writeInplace(alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT) - mDataPos);
+    std::uint32_t start = mDataPos;
+    std::ranges::copy(parcel.dataSpan(), writeInplace(parcel.size()));
+
+    // The driver only knows the offsets of the outermost parcel.
+    for (std::uint32_t offset : parcel.offsetsSpan())
+        mOffsets.push_back(start + offset);
+    auto binders = parcel.isBorrowed() ? parcel.resolveBinders() : parcel.mBinders;
+    mBinders.insert(mBinders.end(), binders.begin(), binders.end());
+}
+
+template <> std::optional<Parcel> Parcel::readParcelable() {
+    std::uint32_t saved = mDataPos;
+    auto size = readUint32();
+    auto error = readInt32();
+    std::uint32_t start = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
+    if (!size || !error || *size % ALIGNMENT != 0 || start > mSize ||
+        *size > mSize - start) {
+        mDataPos = saved;
+        return std::nullopt;
+    }
+    std::uint32_t end = start + *size;
+
+    Parcel parcel;
+    parcel.mData.assign(data() + start, data() + end);
+    parcel.mSize = *size;
+    parcel.mError = *error;
+    for (std::uint32_t offset : offsetsSpan()) {
+        if (offset >= start && offset + sizeof(minib_object_ref) <= end)
+            parcel.mOffsets.push_back(offset - start);
+    }
+    parcel.mBinders = parcel.resolveBinders();
+
+    mDataPos = end;
+    return parcel;
 }
 
 std::uint32_t Parcel::alignUp(std::uint32_t pos, std::uint32_t alignment) {

@@ -64,7 +64,7 @@ class ContextManagerImpl : public ContextManager {
 
             switch (code) {
             case 0: {
-                auto name = data->readRange<std::string>();
+                auto name = data->readString();
                 if (!name) {
                     result->setError(-EINVAL);
                     return result;
@@ -81,7 +81,7 @@ class ContextManagerImpl : public ContextManager {
                 break;
             }
             case 1: {
-                auto name = data->readRange<std::string>();
+                auto name = data->readString();
                 if (!name) {
                     result->setError(-EINVAL);
                     return result;

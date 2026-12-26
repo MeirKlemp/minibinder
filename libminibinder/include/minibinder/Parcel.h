@@ -3,6 +3,7 @@
 
 #include <minibinder/Export.h>
 
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <climits>
@@ -11,12 +12,26 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace minibinder {
 
 class Binder;
+
+// A container that Parcel::readRange can fill, such as std::vector or std::string.
+template <class R>
+concept ReadableRange =
+    std::ranges::range<R> && std::default_initializable<R> &&
+    requires(R r, std::ranges::range_value_t<R> val, std::size_t size) {
+        r.clear();
+        r.resize(size);
+        r.push_back(std::move(val));
+    };
 
 // A parcel keeps the binders in it alive: through the driver's buffer while it is
 // borrowed, and by holding them itself once it owns its data.
@@ -65,15 +80,40 @@ class MINIB_API Parcel final {
 
     template <std::integral T> void writeIntegral(T num);
 
-    template <std::ranges::contiguous_range R>
-        requires std::integral<std::ranges::range_value_t<R>>
-    void writeRange(const R &r) {
+    // Same as writeRange of the characters.
+    void writeString(std::string_view str);
+
+    // Write the number of elements and then the elements: integers and booleans are
+    // packed, anything else is written one after the other. An element is an
+    // integer, a boolean, a binder, a parcelable or a range of these.
+    template <std::ranges::sized_range R> void writeRange(const R &r) {
         using V = std::ranges::range_value_t<R>;
-        auto size = static_cast<std::uint32_t>(std::ranges::size(r));
-        auto bytes = size * sizeof(V);
-        writeUint32(size);
-        std::memcpy(writeInplace(bytes), std::ranges::data(r), bytes);
+        std::size_t count = std::ranges::size(r);
+
+        if constexpr (std::integral<V>) {
+            if (count > MAX_SIZE / sizeof(V))
+                throw std::length_error("Parcel range is too big");
+            writeUint32(count);
+            std::uint8_t *cursor = writeInplace(count * sizeof(V));
+            if constexpr (std::ranges::contiguous_range<const R>) {
+                std::memcpy(cursor, std::ranges::data(r), count * sizeof(V));
+            } else {
+                for (V val : r) {
+                    std::memcpy(cursor, &val, sizeof(V));
+                    cursor += sizeof(V);
+                }
+            }
+        } else {
+            if (count > MAX_SIZE / ALIGNMENT)
+                throw std::length_error("Parcel range is too big");
+            writeUint32(count);
+            for (const V &val : r)
+                writeElement(val);
+        }
     }
+
+    // A literal would be written with its NUL, use writeString.
+    template <std::size_t N> void writeRange(const char (&)[N]) = delete;
 
     std::optional<bool> readBoolean();
     std::optional<std::int8_t> readInt8();
@@ -89,47 +129,28 @@ class MINIB_API Parcel final {
 
     template <std::integral T> std::optional<T> readIntegral();
 
-    template <std::ranges::contiguous_range R>
-        requires std::integral<std::ranges::range_value_t<R>> &&
-                 requires(R r, std::size_t n) { r.resize(n); }
-    bool readRangeInplace(R &r) {
-        using V = std::ranges::range_value_t<R>;
+    std::optional<std::string> readString();
 
+    // Read what writeRange wrote, replacing the content of r. Fails if any of the
+    // elements does, in which case the position doesn't change and the content of r
+    // is unspecified.
+    template <ReadableRange R> bool readRangeInplace(R &r) {
         std::uint32_t saved = mDataPos;
-        auto size = readUint32();
-        if (!size) {
-            mDataPos = saved;
-            return false;
-        }
-
-        if (*size > dataAvailable() / sizeof(V)) {
-            mDataPos = saved;
-            return false;
-        }
-
-        r.resize(*size);
-        std::uint32_t bytes = *size * sizeof(V);
-        if (!bytes)
+        if (readElements(r))
             return true;
-
-        const std::uint8_t *cursor = readInplace(bytes);
-        if (!cursor)
-            return false;
-        std::memcpy(std::ranges::data(r), cursor, bytes);
-        return true;
+        mDataPos = saved;
+        return false;
     }
 
-    template <std::ranges::contiguous_range R>
-        requires std::integral<std::ranges::range_value_t<R>> &&
-                 requires(R r, std::size_t n) { r.resize(n); }
-    std::optional<R> readRange() {
+    template <ReadableRange R> std::optional<R> readRange() {
         R result;
         if (!readRangeInplace(result))
             return std::nullopt;
         return result;
     }
 
-    // Implement these for your class.
+    // Implement these for your class. To be used in ranges, it must write
+    // something.
     template <class T> void writeParcelable(const T &parcelable);
     template <class T> std::optional<T> readParcelable();
 
@@ -160,6 +181,68 @@ class MINIB_API Parcel final {
     // Drop binders between [start, end).
     void dropBindersBetween(std::uint32_t start, std::uint32_t end);
 
+    template <class V> void writeElement(const V &val) {
+        if constexpr (std::convertible_to<V, std::shared_ptr<Binder>>) {
+            writeBinder(val);
+        } else if constexpr (std::ranges::range<V>) {
+            writeRange(val);
+        } else {
+            static_assert(std::is_class_v<V>, "Unsupported range element");
+            writeParcelable(val);
+        }
+    }
+
+    template <class V> std::optional<V> readElement() {
+        if constexpr (std::same_as<V, std::shared_ptr<Binder>>) {
+            auto binder = readBinder();
+            return binder ? std::optional(std::move(binder)) : std::nullopt;
+        } else if constexpr (std::ranges::range<V>) {
+            return readRange<V>();
+        } else {
+            static_assert(std::is_class_v<V>, "Unsupported range element");
+            return readParcelable<V>();
+        }
+    }
+
+    template <class R> bool readElements(R &r) {
+        using V = std::ranges::range_value_t<R>;
+        // The least an element can take, to not trust the count of the sender.
+        constexpr std::size_t MIN_SIZE = std::integral<V> ? sizeof(V) : ALIGNMENT;
+
+        r.clear();
+        auto count = readUint32();
+        if (!count || *count > dataAvailable() / MIN_SIZE)
+            return false;
+        if (*count == 0)
+            return true;
+
+        if constexpr (std::integral<V>) {
+            const std::uint8_t *cursor = readInplace(*count * sizeof(V));
+            if constexpr (std::same_as<V, bool>) {
+                for (std::uint32_t i = 0; i < *count; i++)
+                    r.push_back(cursor[i] != 0);
+            } else {
+                r.resize(*count);
+                if constexpr (std::ranges::contiguous_range<R>) {
+                    std::memcpy(std::ranges::data(r), cursor, *count * sizeof(V));
+                } else {
+                    for (V &val : r) {
+                        std::memcpy(&val, cursor, sizeof(V));
+                        cursor += sizeof(V);
+                    }
+                }
+            }
+        } else {
+            for (std::uint32_t i = 0; i < *count; i++) {
+                auto val = readElement<V>();
+                if (!val)
+                    return false;
+                r.push_back(std::move(*val));
+            }
+        }
+        return true;
+    }
+
     template <class T> void writeRaw(const T &val);
     template <class T> std::optional<T> readRaw();
 
@@ -172,6 +255,10 @@ class MINIB_API Parcel final {
     std::uint32_t mDataPos = 0;
     std::int32_t mError = 0;
 };
+
+// The data, binders and error of parcel. It is read back with its position at 0.
+template <> void Parcel::writeParcelable(const Parcel &parcel);
+template <> std::optional<Parcel> Parcel::readParcelable();
 
 }; // namespace minibinder
 
