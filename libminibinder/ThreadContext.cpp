@@ -269,7 +269,14 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         s.callingUid = td.sender_euid;
 
         auto data = createIpcParcel(td);
-        auto reply = binder->transact(td.code, std::move(data), td.flags);
+        std::unique_ptr<Parcel> reply;
+        try {
+            reply = binder->transact(td.code, std::move(data), td.flags);
+        } catch (...) {
+            // We don't want to crash the service if a transact throws.
+            reply = std::make_unique<Parcel>();
+            reply->setError(-EIO);
+        }
         std::int32_t error = replyTransaction(std::move(reply));
 
         s.callingPid = origCallingPid;
