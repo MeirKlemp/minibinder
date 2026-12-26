@@ -49,8 +49,8 @@ void Binder::saveInCache(std::shared_ptr<Binder> binder) {
     }
 }
 
-Binder::Cache Binder::sLocalsCache;
-Binder::Cache Binder::sHandlesCache;
+Binder::Cache &Binder::sLocalsCache = *new Binder::Cache;
+Binder::Cache &Binder::sHandlesCache = *new Binder::Cache;
 
 void Binder::Cache::removeExpired(std::uint64_t ref) {
     std::lock_guard lock(mMutex);

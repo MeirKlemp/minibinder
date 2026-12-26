@@ -76,8 +76,8 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
         std::unordered_map<std::uint64_t, std::weak_ptr<Binder>> mCache;
     };
 
-    static Cache sLocalsCache;
-    static Cache sHandlesCache;
+    static Cache &sLocalsCache;
+    static Cache &sHandlesCache;
 
     static void saveInCache(std::shared_ptr<Binder> binder);
 

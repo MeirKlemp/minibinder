@@ -26,7 +26,6 @@ struct ProcessState::Impl {
     std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
 
     Impl();
-    ~Impl();
 };
 
 ProcessState::Impl::Impl() {
@@ -66,14 +65,8 @@ ProcessState::Impl::Impl() {
     mBase = static_cast<const std::uint8_t *>(base);
 }
 
-ProcessState::Impl::~Impl() {
-    mHeldBinders.clear();
-    // TODO: join threads
-    ::close(mFd);
-}
-
 ProcessState::Impl &ProcessState::impl() {
-    static Impl s;
+    static Impl &s = *new Impl();
     return s;
 }
 
