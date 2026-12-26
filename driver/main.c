@@ -852,7 +852,10 @@ static int __minib_object_update_ref(struct minib_object *obj, bool local,
 			return 0;
 
 		if (obj->todos) {
-			if (obj->todos == todos)
+			// The thread that acquired it must see the acquire
+			// before its transaction complete, so don't move it to
+			// the proc's queue.
+			if (obj->todos == todos || todos == &obj->proc->todos)
 				return 0;
 			if (!minib_todos_dequeue_item(obj->todos, &obj->todo))
 				return 0;
@@ -1772,6 +1775,7 @@ static void minib_send_failed_reply(struct minib_transaction *t, int errno)
 
 static int minib_queue_reply(struct minib_thread *thread,
 			     struct minib_thread *target,
+			     struct minib_todo *complete,
 			     const struct minib_transaction_data *user_td)
 {
 	struct minib_todo *reply_todo = NULL;
@@ -1810,14 +1814,18 @@ static int minib_queue_reply(struct minib_thread *thread,
 	td->sender_euid = 0;
 	td->sender_pid = 0;
 
+	minib_todos_enqueue(&thread->todos, complete);
+
 	err = minib_todos_enqueue(&target->todos, reply_todo);
 	if (err)
-		goto out_free_alloc;
+		goto out_dequeue_complete;
 
 	if (target != thread)
 		minib_wakeup_thread(target);
 	goto out;
 
+out_dequeue_complete:
+	minib_todos_dequeue_item(&thread->todos, complete);
 out_free_alloc:
 	minib_free_transaction_alloc(reply);
 out_free_todo:
@@ -1851,16 +1859,16 @@ static int minib_write_reply(struct minib_thread *thread, void __user *buf)
 		goto out_err_replier;
 	}
 
-	minib_todos_enqueue(&thread->todos, complete);
-
 	target = t->from;
 	if (!target || !minib_thread_is_alive(target)) {
+		minib_todos_enqueue(&thread->todos, complete);
 		minib_send_failed_reply(t, -ESRCH);
 		return 0;
 	}
 
-	err = minib_queue_reply(thread, target, &user_td);
+	err = minib_queue_reply(thread, target, complete, &user_td);
 	if (err) {
+		minib_todos_enqueue(&thread->todos, complete);
 		minib_send_failed_reply(t, err);
 		return 0;
 	}
