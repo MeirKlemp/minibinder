@@ -1,11 +1,7 @@
-# common.mk - settings shared by the minibinder userspace builds
-# (libminibinder/, libminibinder_old/, tests/, samples/ and samples_old/).
+# common.mk - settings shared by the minibinder userspace builds.
 #
 #   libminibinder/      the library, written in C++
-#   libminibinder_old/  the original C library, kept for reference
 #   samples/            C++ sample programs, linked against libminibinder
-#   samples_old/        the original C samples, linked against
-#                       libminibinder_old (as is tests/, until it is ported)
 #
 # Include it from a subdirectory Makefile, after working out where that
 # Makefile lives:
@@ -13,40 +9,30 @@
 #     SELF_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 #     include $(SELF_DIR)/../common.mk
 #
-# Program directories set one of these before including, to pull in the
-# rules that build every source file into a standalone binary of the same
-# name:
-#
-#   MINIB_PROGRAMS := y      every .c, linked against libminibinder_old
-#                            (tests/, samples_old/)
-#   MINIB_CXX_PROGRAMS := y  every .cpp, linked against libminibinder
-#                            (samples/)
-#
-# The library directories set neither and build themselves.
+# Program directories set MINIB_CXX_PROGRAMS := y before including, to pull in
+# the rules that build every .cpp into a standalone binary of the same name,
+# linked against libminibinder. The library directory doesn't set it and builds
+# itself.
 #
 # Programs are linked fully static by default; "make STATIC=n" links libc
 # and libstdc++ dynamically instead (libminibinder itself is always linked
 # from its static archive).
 #
-# CC, CXX, AR, CFLAGS, CXXFLAGS, CPPFLAGS, LDFLAGS and LDLIBS belong to
-# whoever runs make and may be overridden freely. Flags the project is not willing to lose
-# live in WARNINGS and DEPFLAGS instead, so that "make CFLAGS=-O0" cannot
-# quietly turn the warnings off.
+# CXX, AR, CXXFLAGS, CPPFLAGS, LDFLAGS and LDLIBS belong to whoever runs make
+# and may be overridden freely. Flags the project is not willing to lose live
+# in WARNINGS and DEPFLAGS instead, so that "make CXXFLAGS=-O0" cannot quietly
+# turn the warnings off.
 
 # common.mk sits at the top of the tree, so its own directory is TOP_DIR.
 TOP_DIR     := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 LIB_DIR     := $(TOP_DIR)/libminibinder
-OLD_LIB_DIR := $(TOP_DIR)/libminibinder_old
 UAPI_DIR    := $(TOP_DIR)/include
 
-STATIC_LIB     := $(LIB_DIR)/libminibinder.a
-OLD_STATIC_LIB := $(OLD_LIB_DIR)/libminibinder_old.a
+STATIC_LIB := $(LIB_DIR)/libminibinder.a
 
-CC  ?= gcc
 CXX ?= g++
 AR  ?= ar
 
-CFLAGS   ?= -O2 -g
 CXXFLAGS ?= -O2 -g
 WARNINGS := -Wall -Wextra
 
@@ -63,49 +49,13 @@ DEPFLAGS := -MMD -MP
 # Each directory adds its own library include path on top of this.
 CPPFLAGS += -I$(UAPI_DIR)
 
-# Recursively expanded on purpose: a sub-make may append to LOCAL_CFLAGS /
+# Recursively expanded on purpose: a sub-make may append to
 # LOCAL_CXXFLAGS after this file has been included.
-ALL_CFLAGS   = $(WARNINGS) $(CFLAGS) $(DEPFLAGS) $(LOCAL_CFLAGS)
 ALL_CXXFLAGS = $(CXXSTD) $(WARNINGS) $(CXXFLAGS) $(DEPFLAGS) $(LOCAL_CXXFLAGS)
 
 # Every sub-make defines its own "all"; without this the first rule that
 # happens to be reached would become the default goal.
 .DEFAULT_GOAL := all
-
-ifeq ($(MINIB_PROGRAMS),y)
-
-CPPFLAGS += -I$(OLD_LIB_DIR)/include
-LDFLAGS  += -static -L$(OLD_LIB_DIR)
-LDLIBS   += -lminibinder_old
-
-SRCS  := $(wildcard $(SELF_DIR)/*.c)
-PROGS := $(basename $(SRCS))
-DEPS  := $(addsuffix .d,$(PROGS))
-
-.PHONY: all clean FORCE
-
-all: $(PROGS)
-
-$(PROGS): %: %.c $(OLD_STATIC_LIB)
-	$(CC) $(ALL_CFLAGS) $(CPPFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
-
-# Recursive make cannot see the library's own prerequisites, so always
-# delegate and let libminibinder_old/Makefile decide whether to rebuild.
-# FORCE rather than marking the .a phony: a phony target is never
-# considered up to date, which would relink every program on every run.
-# This way the sub-make always runs but the .a's timestamp only moves if
-# it genuinely rebuilt, so the links stay incremental.
-$(OLD_STATIC_LIB): FORCE
-	$(MAKE) -C $(OLD_LIB_DIR)
-
-FORCE:
-
-clean:
-	$(RM) $(PROGS) $(DEPS)
-
--include $(DEPS)
-
-endif
 
 ifeq ($(MINIB_CXX_PROGRAMS),y)
 
@@ -148,7 +98,12 @@ endif
 $(PROGS): %: %.cpp $(STATIC_LIB)
 	$(CXX) $(ALL_CXXFLAGS) $(CPPFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
 
-# Same FORCE trick as above, delegating to libminibinder/Makefile.
+# Recursive make cannot see the library's own prerequisites, so always
+# delegate and let libminibinder/Makefile decide whether to rebuild.
+# FORCE rather than marking the .a phony: a phony target is never
+# considered up to date, which would relink every program on every run.
+# This way the sub-make always runs but the .a's timestamp only moves if
+# it genuinely rebuilt, so the links stay incremental.
 $(STATIC_LIB): FORCE
 	$(MAKE) -C $(LIB_DIR)
 

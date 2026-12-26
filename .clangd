@@ -54,10 +54,8 @@ Diagnostics:
 ---
 # libminibinder is written in C++. Headers have no compile_commands.json
 # entry of their own, so clangd borrows one from the nearest source -- which
-# may be a C file in libminibinder_old/ or tests/ -- and would parse them as
-# C ("unknown type name 'class'"). Force C++ for every header in the C++
-# directories, libminibinder/ and samples/. libminibinder_old/ and
-# samples_old/ are the original C code and stay C.
+# may be a C file in driver/ -- and would parse them as C ("unknown type name
+# 'class'"). Force C++ for every header in libminibinder/ and samples/.
 If:
   PathMatch: (libminibinder|samples)/.*\.(h|hh|hpp|hxx)
 CompileFlags:

@@ -27,19 +27,19 @@ I built it to learn how Binder works inside the kernel: how it handles memory, t
 You need a Linux kernel source tree to build the module against.
 
 ```sh
-make KDIR=/path/to/linux        # driver, library, tests and samples
+make KDIR=/path/to/linux        # driver, library and samples
 sudo insmod driver/minibinder.ko   # creates /dev/minibinder
 ```
 
 Then run the samples, each in its own terminal:
 
 ```sh
-./samples/service_manager
-./samples/pong_service
-./samples/transact [code] [message]
+./samples/ServiceManager
+./samples/PongService
+./samples/Call PongService 0 str hello
 ```
 
-Other useful targets: `make driver`, `make lib`, `make tests`, `make samples`, `make check-format`.
+Other useful targets: `make driver`, `make lib`, `make samples`, `make check-format`.
 
 ## Example (C++ library)
 

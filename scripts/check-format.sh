@@ -8,9 +8,9 @@
 # The tree has two styles, and each half is checked against its own rules:
 #
 #   driver/, include/uapi/            kernel style, clang-format + checkpatch
-#   libminibinder/, samples/ (C++),   4-space attached-brace style, clang-format
-#   libminibinder_old/, tests/,       only -- checkpatch enforces kernel style
-#   samples_old/                      and has nothing to say about userspace
+#   libminibinder/, samples/          4-space attached-brace style, clang-format
+#                                     only -- checkpatch enforces kernel style
+#                                     and has nothing to say about userspace
 #
 # In --staged mode checkpatch runs in patch mode, so it only judges the lines
 # the commit actually adds. Elsewhere it runs in whole-file mode, which also
@@ -36,7 +36,7 @@ CHECKPATCH=${CHECKPATCH:-$KDIR/scripts/checkpatch.pl}
 
 # checkpatch applies to the kernel-style half only.
 KERNEL_PATHS=(driver include/uapi)
-USER_PATHS=(libminibinder libminibinder_old tests samples samples_old)
+USER_PATHS=(libminibinder samples)
 
 # FILE_PATH_CHANGES asks whether MAINTAINERS needs updating, which fires on
 # every added file and means nothing out of tree.
