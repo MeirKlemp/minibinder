@@ -2195,11 +2195,10 @@ static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
 			return -ENOTTY;
 		}
 
-		ptr += cmd_size;
-		wr->write_consumed += sizeof(cmd) + cmd_size;
-
 		if (result)
 			return result;
+		ptr += cmd_size;
+		wr->write_consumed += sizeof(cmd) + cmd_size;
 	}
 	return 0;
 }
