@@ -73,13 +73,9 @@ std::unique_ptr<Parcel> ThreadContext::transact(BinderRef ref, std::uint32_t cod
 }
 
 void ThreadContext::freeBuffer(const std::uint8_t *buffer) {
-    Impl &s = impl();
     struct minib_free_buffer fb{ static_cast<uintptr_t>(buffer -
                                                         ProcessState::base()) };
-    s.out.writeUint32(MBC_FREE_BUFFER);
-    std::uint8_t *dest = s.out.writeInplace(sizeof(fb));
-    std::memcpy(dest, &fb, sizeof(fb));
-    flushCommandsIfNeeded();
+    writeCommand(MBC_FREE_BUFFER, &fb, sizeof(fb));
 }
 
 void ThreadContext::acquireBinder(BinderRef ref) {
@@ -122,7 +118,6 @@ void ThreadContext::exitThreadPool() {
     Impl &s = impl();
     s.looper = false;
     writeCommand(MBC_EXIT_LOOPER, nullptr, 0);
-    flushCommandsIfNeeded();
 }
 
 void ThreadContext::flushCommands() {
@@ -150,11 +145,16 @@ uid_t ThreadContext::callingUid() {
 void ThreadContext::writeCommand(std::uint32_t cmd, void *buffer,
                                  std::size_t size) {
     Impl &s = impl();
+
+    if (s.out.size() + sizeof(cmd) + size > MINIB_MAX_WRITE_READ_SIZE)
+        flushCommands();
+
     s.out.writeUint32(cmd);
     if (size) {
         std::uint8_t *dest = s.out.writeInplace(size);
         std::memcpy(dest, buffer, size);
     }
+
     flushCommandsIfNeeded();
 }
 
