@@ -40,4 +40,8 @@ std::shared_ptr<Binder> Services::getService(std::string_view name) {
     return contextManager().getService(name);
 }
 
+std::optional<std::vector<std::string>> Services::getServiceNames() {
+    return contextManager().getServiceNames();
+}
+
 }; // namespace minibinder

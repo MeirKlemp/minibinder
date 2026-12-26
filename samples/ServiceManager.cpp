@@ -7,9 +7,11 @@
 
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 using namespace minibinder;
 
@@ -42,6 +44,16 @@ class ContextManagerImpl : public ContextManager {
         if (it == mBinders.end())
             return nullptr;
         return it->second;
+    }
+
+    std::optional<std::vector<std::string>> getServiceNames() override {
+        std::cout << "ServiceManager: get service names" << std::endl;
+        std::lock_guard lock(mMutex);
+        std::vector<std::string> names;
+        names.reserve(mBinders.size());
+        for (const auto &[name, binder] : mBinders)
+            names.push_back(name);
+        return names;
     }
 
   private:
@@ -90,6 +102,16 @@ class ContextManagerImpl : public ContextManager {
                 auto service = Services::getService(*name);
                 if (service)
                     result->writeBinder(service);
+                break;
+            }
+            case 2: {
+                auto names = Services::getServiceNames();
+                if (!names) {
+                    result->setError(-EIO);
+                    return result;
+                }
+
+                result->writeRange(*names);
                 break;
             }
             default: result->setError(-ENOTTY); break;

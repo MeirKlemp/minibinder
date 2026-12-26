@@ -6,7 +6,10 @@
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace minibinder {
 
@@ -24,6 +27,8 @@ class MINIB_API Services final {
                                 std::shared_ptr<Binder> service);
 
     static std::shared_ptr<Binder> getService(std::string_view name);
+
+    static std::optional<std::vector<std::string>> getServiceNames();
 
     Services() = delete;
 

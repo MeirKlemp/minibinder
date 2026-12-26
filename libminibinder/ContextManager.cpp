@@ -31,4 +31,11 @@ std::shared_ptr<Binder> ContextManagerProxy::getService(std::string_view name) {
     return result->readBinder();
 }
 
+std::optional<std::vector<std::string>> ContextManagerProxy::getServiceNames() {
+    auto result = mContextBinder->transact(2, std::make_unique<Parcel>(), 0);
+    if (!result || result->error())
+        return std::nullopt;
+    return result->readRange<std::vector<std::string>>();
+}
+
 } // namespace minibinder
