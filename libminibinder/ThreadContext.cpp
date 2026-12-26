@@ -7,6 +7,7 @@
 #include <uapi/minibinder.h>
 
 #include <sys/ioctl.h>
+#include <algorithm>
 #include <climits>
 #include <cerrno>
 #include <stdexcept>
@@ -217,13 +218,31 @@ std::int32_t ThreadContext::talkWithDriver(bool doReceive) {
     if (!wr.write_size && !wr.read_size)
         return 0;
 
+    std::int32_t error = 0;
     if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
-        return -errno;
+        error = -errno;
 
-    s.out.setDataPosition(0);
+    // On error, the driver stopped at a command it refused. Drop it too, otherwise
+    // it would fail every call from now on.
+    std::uint32_t consumed = wr.write_consumed;
+    if (error && consumed < s.out.size()) {
+        std::uint32_t badCmd;
+        std::memcpy(&badCmd, s.out.data() + consumed, sizeof(badCmd));
+        consumed += sizeof(badCmd) + _IOC_SIZE(badCmd);
+    }
+
+    std::vector<std::uint8_t> rest(s.out.data() + consumed,
+                                   s.out.data() + s.out.size());
     s.out.setSize(0);
-    s.in.setDataPosition(0);
-    s.in.setSize(wr.read_consumed);
+    std::ranges::copy(rest, s.out.writeInplace(rest.size()));
+
+    if (error)
+        return error;
+
+    if (wr.read_size) {
+        s.in.setDataPosition(0);
+        s.in.setSize(wr.read_consumed);
+    }
     return 0;
 }
 
