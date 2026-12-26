@@ -29,7 +29,7 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
     virtual std::unique_ptr<Parcel> transact(std::uint32_t code,
                                              std::unique_ptr<Parcel> data,
                                              std::uint32_t flags) = 0;
-    virtual ~Binder() {};
+    virtual ~Binder();
 
     BinderRef ref() const {
         return mRef;
@@ -63,16 +63,17 @@ class MINIB_API Binder : public std::enable_shared_from_this<Binder> {
     class Cache {
       public:
         void set(std::shared_ptr<Binder> binder);
-        std::shared_ptr<Binder> get(uint64_t ref) const;
-        std::shared_ptr<Binder> getOrCreateProxy(uint64_t ref);
+        std::shared_ptr<Binder> get(std::uint64_t ref) const;
+        std::shared_ptr<Binder> getOrCreateProxy(std::uint64_t ref);
+        void removeExpired(std::uint64_t ref);
 
       private:
         void setLocked(std::shared_ptr<Binder> binder);
-        std::shared_ptr<Binder> getLocked(uint64_t ref) const;
+        std::shared_ptr<Binder> getLocked(std::uint64_t ref) const;
 
       private:
         mutable std::mutex mMutex;
-        std::unordered_map<uint64_t, std::weak_ptr<Binder>> mCache;
+        std::unordered_map<std::uint64_t, std::weak_ptr<Binder>> mCache;
     };
 
     static Cache sLocalsCache;

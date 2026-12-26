@@ -9,7 +9,22 @@ BinderRef::BinderRef(std::shared_ptr<Binder> binder) : BinderRef(binder->ref()) 
 
 Binder::Binder() : Binder({ reinterpret_cast<std::uintptr_t>(this), MINIB_PTR }) {
 }
+
 Binder::Binder(BinderRef ref) : mRef(ref) {
+}
+
+Binder::~Binder() {
+    switch (mRef.type) {
+    case MINIB_PTR: {
+        sLocalsCache.removeExpired(mRef.ref);
+        break;
+    }
+    case MINIB_HANDLE: {
+        sHandlesCache.removeExpired(mRef.ref);
+        break;
+    }
+    default: break;
+    }
 }
 
 std::shared_ptr<Binder> Binder::at(BinderRef ref) {
@@ -37,6 +52,13 @@ void Binder::saveInCache(std::shared_ptr<Binder> binder) {
 Binder::Cache Binder::sLocalsCache;
 Binder::Cache Binder::sHandlesCache;
 
+void Binder::Cache::removeExpired(std::uint64_t ref) {
+    std::lock_guard lock(mMutex);
+    auto it = mCache.find(ref);
+    if (it != mCache.end() && it->second.expired())
+        mCache.erase(it);
+}
+
 void Binder::Cache::set(std::shared_ptr<Binder> binder) {
     std::lock_guard lock(mMutex);
     setLocked(binder);
@@ -46,12 +68,12 @@ void Binder::Cache::setLocked(std::shared_ptr<Binder> binder) {
     mCache[binder->ref().ref] = binder;
 }
 
-std::shared_ptr<Binder> Binder::Cache::get(uint64_t ref) const {
+std::shared_ptr<Binder> Binder::Cache::get(std::uint64_t ref) const {
     std::lock_guard lock(mMutex);
     return getLocked(ref);
 }
 
-std::shared_ptr<Binder> Binder::Cache::getOrCreateProxy(uint64_t ref) {
+std::shared_ptr<Binder> Binder::Cache::getOrCreateProxy(std::uint64_t ref) {
     std::lock_guard lock(mMutex);
     auto binder = getLocked(ref);
     if (!binder) {
@@ -62,7 +84,7 @@ std::shared_ptr<Binder> Binder::Cache::getOrCreateProxy(uint64_t ref) {
     return binder;
 }
 
-std::shared_ptr<Binder> Binder::Cache::getLocked(uint64_t ref) const {
+std::shared_ptr<Binder> Binder::Cache::getLocked(std::uint64_t ref) const {
     auto it = mCache.find(ref);
     if (it == mCache.end())
         return nullptr;
