@@ -21,6 +21,11 @@ class MINIB_API ProcessState final {
     static std::uint32_t abiVersion();
 
     static void startThreadPool(size_t numThreads = 15);
+    // Asks every thread to leave the thread pool. The pool can't be started again.
+    static void requestStop();
+    // Calls requestStop() and joins the threads that startThreadPool() started.
+    static void stopThreadPool();
+    static bool isStopping();
 
     static void holdBinder(std::shared_ptr<Binder> binder);
     static void unholdBinder(std::shared_ptr<Binder> binder);

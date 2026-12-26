@@ -99,9 +99,11 @@ std::int32_t ThreadContext::setContextManager(BinderRef ref) {
 void ThreadContext::enterThreadPool() {
     Impl &s = impl();
     std::int32_t error = 0;
-    s.looper = true;
+    // Set looper only after writing ENTER_LOOPER so it will flush now.
+    // So it won't race with requestStop().
     writeCommand(MBC_ENTER_LOOPER, nullptr, 0);
-    while (s.looper) {
+    s.looper = true;
+    while (s.looper && (s.in.dataAvailable() || !ProcessState::isStopping())) {
         if ((error = talkWithDriver()))
             throw std::system_error(-error, std::generic_category(),
                                     "looper talkWithDriver");
@@ -112,6 +114,9 @@ void ThreadContext::enterThreadPool() {
 
         executeCommand(*cmd);
     }
+
+    if (s.looper)
+        exitThreadPool();
 }
 
 void ThreadContext::exitThreadPool() {
