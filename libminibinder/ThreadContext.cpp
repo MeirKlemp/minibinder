@@ -187,6 +187,12 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
         case MBR_DEAD_REPLY:
         case MBR_FAILED_REPLY: {
             error = loadErrorReason();
+            if (!error) {
+                if (*cmd == MBR_DEAD_REPLY)
+                    error = -ESRCH;
+                else
+                    error = -EIO;
+            }
             break;
         }
         default: {
