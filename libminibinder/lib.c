@@ -508,16 +508,7 @@ int minib_exit_thread_pool(struct minib_driver *d) {
 }
 
 static int minib_return_from_looper(struct minib_driver *d) {
-    uint32_t cmd = MBC_RETURN_FROM_LOOPER;
-    struct minib_write_read wr = {
-        .write_size = sizeof(cmd),
-        .write_consumed = 0,
-        .write_buffer = (__aligned_u64)(uintptr_t)&cmd,
-        .read_size = 0,
-        .read_consumed = 0,
-        .read_buffer = 0,
-    };
-    if (ioctl(d->fd, MINIB_WRITE_READ, &wr) < 0) {
+    if (ioctl(d->fd, MINIB_RETURN_FROM_LOOPER, NULL) < 0) {
         return -errno;
     }
     return 0;

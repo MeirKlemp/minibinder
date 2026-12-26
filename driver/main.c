@@ -1962,25 +1962,6 @@ static void minib_exit_looper(struct minib_thread *thread)
 	WRITE_ONCE(thread->looper, false);
 }
 
-static void minib_return_from_looper(struct minib_thread *thread)
-{
-	struct rb_node *node;
-	struct minib_pid_node *e;
-	struct minib_thread *t;
-
-	scoped_guard(mutex, &thread->proc->threads_mutex)
-	{
-		for (node = rb_first(&thread->proc->threads); node;
-		     node = rb_next(node)) {
-			e = rb_entry(node, struct minib_pid_node, rb);
-			t = container_of(e, struct minib_thread, node);
-
-			WRITE_ONCE(t->return_from_looper, true);
-		}
-	}
-	wake_up_interruptible_all(&thread->proc->rq);
-}
-
 static int minib_free_buffer(struct minib_thread *thread, void __user *buf)
 {
 	struct minib_free_buffer fb;
@@ -2172,11 +2153,6 @@ static int minib_write(struct minib_thread *thread, struct minib_write_read *wr)
 		case MBC_EXIT_LOOPER: {
 			result = 0;
 			minib_exit_looper(thread);
-			break;
-		}
-		case MBC_RETURN_FROM_LOOPER: {
-			result = 0;
-			minib_return_from_looper(thread);
 			break;
 		}
 		case MBC_FREE_BUFFER: {
@@ -2509,6 +2485,25 @@ static int minib_get_extended_error(struct minib_thread *thread,
 	return 0;
 }
 
+static void minib_return_from_looper(struct minib_proc *proc)
+{
+	struct rb_node *node;
+	struct minib_pid_node *e;
+	struct minib_thread *thread;
+
+	scoped_guard(mutex, &proc->threads_mutex)
+	{
+		for (node = rb_first(&proc->threads); node;
+		     node = rb_next(node)) {
+			e = rb_entry(node, struct minib_pid_node, rb);
+			thread = container_of(e, struct minib_thread, node);
+
+			WRITE_ONCE(thread->return_from_looper, true);
+		}
+	}
+	wake_up_interruptible_all(&proc->rq);
+}
+
 static int minib_open(struct inode *inode, struct file *filp)
 {
 	struct pid *pid = get_pid(task_tgid(current));
@@ -2635,6 +2630,11 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case MINIB_GET_EXTENDED_ERROR:
 		result = minib_get_extended_error(thread, ubuf);
 		break;
+	case MINIB_RETURN_FROM_LOOPER: {
+		result = 0;
+		minib_return_from_looper(proc);
+		break;
+	}
 	default:
 		result = -ENOTTY;
 	}

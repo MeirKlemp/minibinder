@@ -63,6 +63,7 @@ struct minib_write_read {
 	_IOWR(MINIB_IOCTL_MAGIC, 2, struct minib_set_ctx_manager)
 #define MINIB_WRITE_READ _IOWR(MINIB_IOCTL_MAGIC, 4, struct minib_write_read)
 #define MINIB_GET_EXTENDED_ERROR _IOR(MINIB_IOCTL_MAGIC, 5, __s32)
+#define MINIB_RETURN_FROM_LOOPER _IO(MINIB_IOCTL_MAGIC, 6)
 
 struct minib_transaction_data {
 	struct minib_object_ref target;
@@ -88,7 +89,6 @@ struct minib_free_buffer {
 	_IOW(MINIB_WRITE_MAGIC, 0, struct minib_transaction_data)
 #define MBC_ENTER_LOOPER _IO(MINIB_WRITE_MAGIC, 1)
 #define MBC_EXIT_LOOPER _IO(MINIB_WRITE_MAGIC, 2)
-#define MBC_RETURN_FROM_LOOPER _IO(MINIB_WRITE_MAGIC, 3)
 #define MBC_FREE_BUFFER _IOW(MINIB_WRITE_MAGIC, 4, struct minib_free_buffer)
 #define MBC_REPLY _IOW(MINIB_WRITE_MAGIC, 5, struct minib_transaction_data)
 #define MBC_ACQUIRE _IOW(MINIB_WRITE_MAGIC, 6, struct minib_object_ref)
