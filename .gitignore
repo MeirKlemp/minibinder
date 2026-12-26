@@ -1,5 +1,5 @@
 # Build artifacts are ignored by the .gitignore of the directory that
-# generates them (driver/, libminibinder/, tests/). Only project-wide
+# generates them (driver/, libminibinder/, samples/). Only project-wide
 # noise belongs here.
 
 # editor / tooling

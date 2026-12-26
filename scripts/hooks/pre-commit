@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reject commits whose staged C changes fail clang-format or checkpatch.pl.
-# Covers driver/, include/uapi/, libminibinder/, tests/ and samples/.
+# Reject commits whose staged C/C++ changes fail clang-format or checkpatch.pl.
+# Covers driver/, include/uapi/, libminibinder/ and samples/.
 #
 # Install with: make install-hooks
 # Skip a single commit with: git commit --no-verify

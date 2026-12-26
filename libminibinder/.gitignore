@@ -1,5 +1,6 @@
 # compiled objects and the built library (versioned .so + symlinks)
 *.o
+*.gch
 libminibinder.a
 libminibinder.so
 libminibinder.so.*

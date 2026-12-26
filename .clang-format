@@ -1,4 +1,4 @@
-# Style for the minibinder userspace code: libminibinder/, samples/, tests/
+# Style for the minibinder userspace code: libminibinder/, samples/
 # and include/.
 #
 # driver/ has its own kernel-style .clang-format, which overrides this one
