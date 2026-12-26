@@ -89,7 +89,7 @@ void Parcel::makeOwned() {
 void Parcel::releaseBorrowed() {
     if (mBorrowed.free && mBorrowed.data.data())
         mBorrowed.free(mBorrowed.data.data());
-    Borrowed mBorrowed = std::exchange(mBorrowed, {});
+    mBorrowed = {};
 }
 
 std::uint32_t Parcel::size() const {
@@ -203,7 +203,7 @@ void Parcel::writeUint64(std::uint64_t num) {
 void Parcel::writeBinderRef(BinderRef ref) {
     // The driver rejects object refs that are not 8 bytes aligned.
     std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
-    writeInplace(mDataPos - offset);
+    writeInplace(offset - mDataPos);
     writeRaw(minib_object_ref{ ref.ref, ref.type, 0 });
     mOffsets.push_back(offset);
 }

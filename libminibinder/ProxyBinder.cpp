@@ -7,10 +7,12 @@ namespace minibinder {
 
 void ProxyBinder::init() {
     ThreadContext::acquireBinder(ref());
+    mAcquired = true;
 }
 
 ProxyBinder::~ProxyBinder() {
-    ThreadContext::releaseBinder(ref());
+    if (mAcquired)
+        ThreadContext::releaseBinder(ref());
 }
 
 std::unique_ptr<Parcel>

@@ -159,9 +159,9 @@ class MINIB_API Parcel final {
     std::vector<uint32_t> mOffsets;
     Borrowed mBorrowed;
 
-    std::uint32_t mSize;
-    std::uint32_t mDataPos;
-    std::int32_t mError;
+    std::uint32_t mSize = 0;
+    std::uint32_t mDataPos = 0;
+    std::int32_t mError = 0;
 };
 
 }; // namespace minibinder

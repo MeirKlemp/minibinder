@@ -8,7 +8,9 @@
 
 #include <sys/ioctl.h>
 #include <climits>
+#include <cerrno>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 
 namespace minibinder {
@@ -99,11 +101,13 @@ std::int32_t ThreadContext::setContextManager(BinderRef ref) {
 
 void ThreadContext::enterThreadPool() {
     Impl &s = impl();
+    std::int32_t error = 0;
     s.looper = true;
     writeCommand(MBC_ENTER_LOOPER, nullptr, 0);
     while (s.looper) {
-        if (talkWithDriver())
-            throw std::runtime_error("Got an error in looper");
+        if ((error = talkWithDriver()))
+            throw std::system_error(-error, std::generic_category(),
+                                    "looper talkWithDriver");
 
         auto cmd = s.in.readUint32();
         if (!cmd)
@@ -253,7 +257,8 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         s.callingUid = origCallingUid;
 
         if (error)
-            throw std::runtime_error("Got an error on reply");
+            throw std::system_error(-error, std::generic_category(),
+                                    "replyTransaction error");
         break;
     }
     case MBR_ACQUIRE: {
@@ -291,11 +296,10 @@ std::int32_t ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
     struct minib_transaction_data td;
     std::memset(&td, 0, sizeof(td));
 
-    if (reply->error())
-        td.buffer = reply->error();
-    else {
-        bool emptyReply = reply == nullptr || reply->size() == 0;
-        if (!emptyReply) {
+    if (reply) {
+        if (reply->error())
+            td.buffer = reply->error();
+        else if (reply->size()) {
             td.buffer = reinterpret_cast<std::uintptr_t>(reply->data());
             td.size = reply->size();
             td.offsets = reinterpret_cast<std::uintptr_t>(reply->offsets());
@@ -313,7 +317,8 @@ std::int32_t ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
 std::int32_t ThreadContext::loadErrorReason() {
     std::int32_t error = 0;
     if (ioctl(ProcessState::fd(), MINIB_GET_EXTENDED_ERROR, &error) < 0)
-        throw;
+        throw std::system_error(errno, std::generic_category(),
+                                "ioctl MINIB_GET_EXTENDED_ERROR");
     return error;
 }
 

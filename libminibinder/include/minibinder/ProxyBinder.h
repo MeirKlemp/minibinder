@@ -15,6 +15,9 @@ class MINIB_API ProxyBinder final : public Binder::Keyed {
 
     std::unique_ptr<Parcel> transact(uint32_t code, std::unique_ptr<Parcel> data,
                                      uint32_t flags) override;
+
+  private:
+    bool mAcquired = false;
 };
 
 } // namespace minibinder

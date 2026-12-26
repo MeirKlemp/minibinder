@@ -56,6 +56,7 @@ std::shared_ptr<Binder> Binder::Cache::getOrCreateProxy(uint64_t ref) {
     auto binder = getLocked(ref);
     if (!binder) {
         binder = std::make_shared<ProxyBinder>(Key{}, ref);
+        binder->init();
         setLocked(binder);
     }
     return binder;

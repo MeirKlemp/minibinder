@@ -4,7 +4,11 @@
 
 #include <uapi/minibinder.h>
 
+#include <cerrno>
 #include <fcntl.h>
+#include <format>
+#include <stdexcept>
+#include <system_error>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -30,23 +34,30 @@ ProcessState::Impl::Impl() {
 
     int fd = ::open("/dev/minibinder", O_RDWR);
     if (fd < 0)
-        throw;
+        throw std::system_error(errno, std::generic_category(),
+                                "open /dev/minibinder");
 
     struct minib_get_version v;
     if (ioctl(fd, MINIB_GET_VERSION, &v) < 0) {
+        std::int32_t error = errno;
         ::close(fd);
-        throw;
+        throw std::system_error(error, std::generic_category(),
+                                "ioctl MINIB_GET_VERSION");
     }
 
     if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version)) {
         ::close(fd);
-        throw;
+        throw std::runtime_error(std::format(
+            "ABI mismatch: expected {} - actual {}",
+            MINIB_VER_MAJOR(MINIB_ABI_VERSION), MINIB_VER_MAJOR(v.abi_version)));
     }
 
     const void *base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
     if (base == MAP_FAILED) {
+        std::int32_t error = errno;
         ::close(fd);
-        throw;
+        throw std::system_error(error, std::generic_category(),
+                                "mmap /dev/minibinder");
     }
 
     mFd = fd;
