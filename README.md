@@ -66,7 +66,7 @@ int main() {
 ## Roadmap
 
 - [ ] Finish the C++ library and merge it into `main`
-- [ ] skylyzer
+- [ ] syzkaller
 - [ ] Benchmarks that prove the single copy is faster than a normal buffer copy
 - [ ] Tests
 - [ ] Death notifications
