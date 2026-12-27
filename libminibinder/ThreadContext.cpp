@@ -6,7 +6,6 @@
 
 #include <uapi/minibinder.h>
 
-#include <sys/ioctl.h>
 #include <algorithm>
 #include <climits>
 #include <cerrno>
@@ -90,10 +89,7 @@ void ThreadContext::releaseBinder(BinderRef ref) {
 
 std::int32_t ThreadContext::setContextManager(BinderRef ref) {
     struct minib_object_ref obj_ref{ ref.ref, ref.type, 0 };
-    std::int32_t error = 0;
-    if (ioctl(ProcessState::fd(), MINIB_SET_CTX_MANAGER, &obj_ref) < 0)
-        error = errno;
-    return error;
+    return -ProcessState::ioctl(MINIB_SET_CTX_MANAGER, &obj_ref);
 }
 
 void ThreadContext::enterThreadPool() {
@@ -214,7 +210,6 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
 
 std::int32_t ThreadContext::talkWithDriver(bool doReceive) {
     Impl &s = impl();
-    int fd = ProcessState::fd();
     struct minib_write_read wr = {
         .write_size = s.out.size(),
         .write_consumed = 0,
@@ -229,9 +224,7 @@ std::int32_t ThreadContext::talkWithDriver(bool doReceive) {
     if (!wr.write_size && !wr.read_size)
         return 0;
 
-    std::int32_t error = 0;
-    if (ioctl(fd, MINIB_WRITE_READ, &wr) < 0)
-        error = -errno;
+    std::int32_t error = ProcessState::ioctl(MINIB_WRITE_READ, &wr);
 
     // On error, the driver stopped at a command it refused. Drop it too, otherwise
     // it would fail every call from now on.
@@ -353,8 +346,9 @@ std::int32_t ThreadContext::replyTransaction(std::unique_ptr<Parcel> reply) {
 
 std::int32_t ThreadContext::loadErrorReason() {
     std::int32_t error = 0;
-    if (ioctl(ProcessState::fd(), MINIB_GET_EXTENDED_ERROR, &error) < 0)
-        throw std::system_error(errno, std::generic_category(),
+    int ret = ProcessState::ioctl(MINIB_GET_EXTENDED_ERROR, &error);
+    if (ret < 0)
+        throw std::system_error(-ret, std::generic_category(),
                                 "ioctl MINIB_GET_EXTENDED_ERROR");
     return error;
 }

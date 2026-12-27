@@ -1,112 +1,108 @@
 #include <minibinder/ProcessState.h>
 
+#include <minibinder/Driver.h>
 #include <minibinder/ThreadContext.h>
 
 #include <uapi/minibinder.h>
 
 #include <atomic>
-#include <cerrno>
-#include <fcntl.h>
 #include <format>
 #include <stdexcept>
 #include <system_error>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
 namespace minibinder {
 
+static constexpr std::size_t MMAP_SIZE = 1024 * 1024;
+
 struct ProcessState::Impl {
-    mutable std::mutex mMutex;
+    mutable std::mutex mutex;
 
-    int mFd = -1;
-    std::uint32_t mAbiVersion = 0;
-    std::uint32_t mCaps = 0;
-    const std::uint8_t *mBase = nullptr;
+    std::unique_ptr<Driver> driver;
+    std::uint32_t abiVersion = 0;
+    std::uint32_t capabilities = 0;
+    const std::uint8_t *base = nullptr;
 
-    std::unordered_set<std::shared_ptr<Binder>> mHeldBinders;
+    std::unordered_set<std::shared_ptr<Binder>> heldBinders;
 
-    std::vector<std::thread> mThreads;
-    std::atomic<bool> mStopping = false;
+    std::vector<std::thread> threads;
+    std::atomic<bool> stopping = false;
 
-    Impl();
+    explicit Impl(std::unique_ptr<Driver> drv);
 };
 
-ProcessState::Impl::Impl() {
-    std::lock_guard lock(mMutex);
-
-    int fd = ::open("/dev/minibinder", O_RDWR);
-    if (fd < 0)
-        throw std::system_error(errno, std::generic_category(),
-                                "open /dev/minibinder");
-
-    struct minib_get_version v;
-    if (ioctl(fd, MINIB_GET_VERSION, &v) < 0) {
-        std::int32_t error = errno;
-        ::close(fd);
-        throw std::system_error(error, std::generic_category(),
+ProcessState::Impl::Impl(std::unique_ptr<Driver> drv) : driver(std::move(drv)) {
+    struct minib_get_version v = {};
+    int ret = driver->ioctl(MINIB_GET_VERSION, &v);
+    if (ret < 0)
+        throw std::system_error(-ret, std::generic_category(),
                                 "ioctl MINIB_GET_VERSION");
-    }
 
-    if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version)) {
-        ::close(fd);
+    if (MINIB_VER_MAJOR(MINIB_ABI_VERSION) != MINIB_VER_MAJOR(v.abi_version))
         throw std::runtime_error(std::format(
             "ABI mismatch: expected {} - actual {}",
             MINIB_VER_MAJOR(MINIB_ABI_VERSION), MINIB_VER_MAJOR(v.abi_version)));
-    }
 
-    const void *base = mmap(NULL, 1024 * 1024, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (base == MAP_FAILED) {
-        std::int32_t error = errno;
-        ::close(fd);
-        throw std::system_error(error, std::generic_category(),
-                                "mmap /dev/minibinder");
-    }
-
-    mFd = fd;
-    mAbiVersion = v.abi_version;
-    mCaps = v.caps;
-    mBase = static_cast<const std::uint8_t *>(base);
+    abiVersion = v.abi_version;
+    capabilities = v.caps;
+    base = driver->mmap(MMAP_SIZE);
 }
 
 ProcessState::Impl &ProcessState::impl() {
-    static Impl &s = *new Impl();
-    return s;
+    auto p = gImpl.load(std::memory_order_acquire);
+    if (p)
+        return *p;
+    std::lock_guard lock(gMutex);
+    p = gImpl.load(std::memory_order_relaxed);
+    if (!p) {
+        p = new Impl(std::make_unique<KernelDriver>());
+        gImpl.store(p, std::memory_order_release);
+    }
+    return *p;
 }
 
-int ProcessState::fd() {
-    return impl().mFd;
+void ProcessState::install(std::unique_ptr<Driver> driver) {
+    if (!driver)
+        throw std::invalid_argument("driver is null");
+    std::lock_guard lock(gMutex);
+    if (gImpl.load(std::memory_order_relaxed))
+        throw std::logic_error("ProcessState already initialized");
+    gImpl.store(new Impl(std::move(driver)), std::memory_order_release);
+}
+
+int ProcessState::ioctl(unsigned long request, void *arg) {
+    return impl().driver->ioctl(request, arg);
 }
 
 const std::uint8_t *ProcessState::base() {
-    return impl().mBase;
+    return impl().base;
 }
 
 bool ProcessState::hasCapabilities(std::uint32_t capabilities) {
-    return impl().mCaps & capabilities;
+    return impl().capabilities & capabilities;
 }
 
 std::uint32_t ProcessState::abiVersion() {
-    return impl().mAbiVersion;
+    return impl().abiVersion;
 }
 
 void ProcessState::startThreadPool(size_t numThreads) {
     auto &s = impl();
-    std::lock_guard lock(s.mMutex);
-    if (s.mStopping)
+    std::lock_guard lock(s.mutex);
+    if (s.stopping)
         throw std::logic_error("The thread pool was already stopped");
     for (size_t i = 0; i < numThreads; i++)
-        s.mThreads.emplace_back([] { ThreadContext::enterThreadPool(); });
+        s.threads.emplace_back([] { ThreadContext::enterThreadPool(); });
 }
 
 void ProcessState::requestStop() {
     auto &s = impl();
-    std::lock_guard lock(s.mMutex);
-    s.mStopping = true;
-    if (ioctl(s.mFd, MINIB_RETURN_FROM_LOOPER) < 0)
-        throw std::system_error(errno, std::generic_category(),
+    std::lock_guard lock(s.mutex);
+    s.stopping = true;
+    int ret = s.driver->ioctl(MINIB_RETURN_FROM_LOOPER);
+    if (ret < 0)
+        throw std::system_error(-ret, std::generic_category(),
                                 "ioctl MINIB_RETURN_FROM_LOOPER");
 }
 
@@ -119,8 +115,8 @@ void ProcessState::stopThreadPool() {
     auto &s = impl();
     std::vector<std::thread> threads;
     {
-        std::lock_guard lock(s.mMutex);
-        threads = std::exchange(s.mThreads, {});
+        std::lock_guard lock(s.mutex);
+        threads = std::exchange(s.threads, {});
     }
 
     for (auto &thread : threads)
@@ -128,19 +124,19 @@ void ProcessState::stopThreadPool() {
 }
 
 bool ProcessState::isStopping() {
-    return impl().mStopping;
+    return impl().stopping;
 }
 
 void ProcessState::holdBinder(std::shared_ptr<Binder> binder) {
     auto &s = impl();
-    std::lock_guard lock(s.mMutex);
-    s.mHeldBinders.insert(binder);
+    std::lock_guard lock(s.mutex);
+    s.heldBinders.insert(binder);
 }
 
 void ProcessState::unholdBinder(std::shared_ptr<Binder> binder) {
     auto &s = impl();
-    std::lock_guard lock(s.mMutex);
-    s.mHeldBinders.erase(binder);
+    std::lock_guard lock(s.mutex);
+    s.heldBinders.erase(binder);
 }
 
 } // namespace minibinder
