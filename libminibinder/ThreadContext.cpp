@@ -25,7 +25,8 @@ struct ThreadContext::Impl {
     uid_t callingUid = getuid();
 
     ~Impl() {
-        ProcessState::ioctl(MINIB_THREAD_EXIT);
+        if (ProcessState::isOpen())
+            ProcessState::ioctl(MINIB_THREAD_EXIT);
     }
 };
 

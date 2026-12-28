@@ -22,6 +22,8 @@ class MINIB_API ProcessState final {
     // Must be called before anything else that uses the driver.
     static void install(std::unique_ptr<Driver> driver);
 
+    static bool isOpen();
+
     static const std::uint8_t *base();
     static bool hasCapabilities(std::uint32_t capabilities);
     static std::uint32_t abiVersion();

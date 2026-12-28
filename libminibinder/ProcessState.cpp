@@ -71,6 +71,11 @@ void ProcessState::install(std::unique_ptr<Driver> driver) {
     gImpl.store(new Impl(std::move(driver)), std::memory_order_release);
 }
 
+bool ProcessState::isOpen() {
+    auto p = gImpl.load(std::memory_order_relaxed);
+    return p != nullptr;
+}
+
 int ProcessState::ioctl(unsigned long request, void *arg) {
     return impl().driver->ioctl(request, arg);
 }
