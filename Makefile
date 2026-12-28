@@ -5,6 +5,8 @@
 #   make lib        libminibinder, C++ (libminibinder/)
 #   make samples    C++ sample programs (samples/), STATIC=n to link
 #                   libc/libstdc++ dynamically
+#   make test-unit  build and run the library's unit tests, also with FILTER=
+#   make test-vm    run the driver's tests in a VM, FILTER='Mmap*' for some of them
 #   make cc         regenerate compile_commands.json for clangd/editors
 #   make check-format   clang-format + checkpatch.pl over driver/ and userspace
 #   make format         reformat all C sources in place (clang-format)
@@ -19,12 +21,13 @@ KDIR    ?= $(TOP_DIR)/../../linux
 DRIVER_DIR := $(TOP_DIR)/driver
 LIB_DIR    := $(TOP_DIR)/libminibinder
 SAMPLES_DIR := $(TOP_DIR)/samples
+TESTS_DIR  := $(TOP_DIR)/tests
 
 # Directory layout for the userspace builds lives in common.mk, which the
 # sub-makes include directly; nothing needs exporting here.
 
 .PHONY: all driver modules lib samples clean modules_install cc \
-	check-format format install-hooks
+	check-format format install-hooks test-unit test-vm
 
 all: driver lib samples
 
@@ -36,6 +39,13 @@ lib:
 
 samples: lib
 	$(MAKE) -C $(SAMPLES_DIR)
+
+test-unit:
+	$(MAKE) -C $(TESTS_DIR) run-unit
+
+test-vm: driver
+	$(MAKE) -C $(TESTS_DIR) driver
+	KDIR=$(KDIR) $(TOP_DIR)/scripts/run-vm-tests.sh '$(or $(FILTER),*)'
 
 # clangd reads compile_commands.json from the top of the tree. The driver
 # half is recovered from Kbuild's .cmd files, so the module must have been
@@ -63,3 +73,4 @@ clean:
 	$(MAKE) -C $(KDIR) M=$(DRIVER_DIR) clean
 	$(MAKE) -C $(LIB_DIR) clean
 	$(MAKE) -C $(SAMPLES_DIR) clean
+	$(MAKE) -C $(TESTS_DIR) clean
