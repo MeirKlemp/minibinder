@@ -2501,6 +2501,22 @@ static void minib_return_from_looper(struct minib_proc *proc)
 	wake_up_interruptible_all(&proc->rq);
 }
 
+static void minib_thread_exit(struct minib_thread *thread)
+{
+	if (!thread)
+		return;
+
+	WRITE_ONCE(thread->is_alive, false);
+	scoped_guard(mutex, &thread->proc->threads_mutex)
+	{
+		minib_pid_erase(&thread->proc->threads, &thread->node);
+	}
+
+	minib_release_todos(&thread->todos);
+	minib_thread_clear_stack(thread);
+	minib_put_thread(thread); // Put the init +1 refcount.
+}
+
 static int minib_open(struct inode *inode, struct file *filp)
 {
 	struct pid *pid = get_pid(task_tgid(current));
@@ -2561,21 +2577,8 @@ out_put_pid:
 static int minib_flush(struct file *filp, fl_owner_t id)
 {
 	struct minib_proc *proc = filp->private_data;
-	struct minib_thread *thread = minib_current_thread_or_null(proc);
 
-	if (!thread)
-		return 0;
-
-	WRITE_ONCE(thread->is_alive, false);
-	scoped_guard(mutex, &proc->threads_mutex)
-	{
-		minib_pid_erase(&thread->proc->threads, &thread->node);
-	}
-
-	minib_release_todos(&thread->todos);
-	minib_thread_clear_stack(thread);
-	minib_put_thread(thread); // Put the init +1 refcount.
-	minib_put_thread(thread);
+	minib_return_from_looper(proc);
 
 	return 0;
 }
@@ -2607,6 +2610,12 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	if (_IOC_TYPE(cmd) != MINIB_IOCTL_MAGIC)
 		return -ENOTTY;
 
+	if (cmd == MINIB_THREAD_EXIT) {
+		thread = minib_current_thread_or_null(proc);
+		minib_thread_exit(thread);
+		goto out_put_thread;
+	}
+
 	thread = minib_current_thread(proc);
 	if (!thread)
 		return -ENOMEM;
@@ -2636,6 +2645,7 @@ static long minib_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		result = -ENOTTY;
 	}
 
+out_put_thread:
 	minib_put_thread(thread);
 	return result;
 }

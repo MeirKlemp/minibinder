@@ -56,6 +56,7 @@ struct minib_write_read {
 #define MINIB_WRITE_READ _IOWR(MINIB_IOCTL_MAGIC, 4, struct minib_write_read)
 #define MINIB_GET_EXTENDED_ERROR _IOR(MINIB_IOCTL_MAGIC, 5, __s32)
 #define MINIB_RETURN_FROM_LOOPER _IO(MINIB_IOCTL_MAGIC, 6)
+#define MINIB_THREAD_EXIT _IO(MINIB_IOCTL_MAGIC, 7)
 
 struct minib_transaction_data {
 	struct minib_object_ref target;

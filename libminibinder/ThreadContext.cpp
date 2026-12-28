@@ -23,6 +23,10 @@ struct ThreadContext::Impl {
     bool sendingTransaction = false;
     pid_t callingPid = getpid();
     uid_t callingUid = getuid();
+
+    ~Impl() {
+        ProcessState::ioctl(MINIB_THREAD_EXIT);
+    }
 };
 
 ThreadContext::Impl &ThreadContext::impl() {
