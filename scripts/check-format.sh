@@ -8,7 +8,7 @@
 # The tree has two styles, and each half is checked against its own rules:
 #
 #   driver/, include/uapi/            kernel style, clang-format + checkpatch
-#   libminibinder/, samples/          4-space attached-brace style, clang-format
+#   libminibinder/, samples/, tests/  4-space attached-brace style, clang-format
 #                                     only -- checkpatch enforces kernel style
 #                                     and has nothing to say about userspace
 #
@@ -36,7 +36,7 @@ CHECKPATCH=${CHECKPATCH:-$KDIR/scripts/checkpatch.pl}
 
 # checkpatch applies to the kernel-style half only.
 KERNEL_PATHS=(driver include/uapi)
-USER_PATHS=(libminibinder samples)
+USER_PATHS=(libminibinder samples tests)
 
 # FILE_PATH_CHANGES asks whether MAINTAINERS needs updating, which fires on
 # every added file and means nothing out of tree.
