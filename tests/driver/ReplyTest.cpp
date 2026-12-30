@@ -36,6 +36,17 @@ TEST(Reply, CallerGetsWhatWasSent) {
     EXPECT_EQ(device.payload(td), pattern(33));
 }
 
+TEST(Reply, SenderIsTheReplier) {
+    Manager service([](Device &device, Channel &channel) {
+        channel.send(getpid());
+        expectNext(device, MBR_TRANSACTION);
+        reply(device);
+    });
+    Device device;
+    EXPECT_EQ(callAndWait(device, transaction(handle(0), 0)).transaction.sender_pid,
+              service.receive());
+}
+
 TEST(Reply, BadTargetTypeIsIgnored) {
     Manager service([](Device &device, Channel &) {
         expectNext(device, MBR_TRANSACTION);

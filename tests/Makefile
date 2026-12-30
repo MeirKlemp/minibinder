@@ -20,7 +20,7 @@ LIB_OBJS    := $(patsubst $(LIB_DIR)/%.cpp,$(BUILD)/lib/%.o,$(wildcard $(LIB_DIR
 UNIT_OBJS   := $(patsubst $(SELF_DIR)/%.cpp,$(BUILD)/%.o,$(wildcard $(SELF_DIR)/unit/*.cpp))
 DRIVER_OBJS := $(patsubst $(SELF_DIR)/%.cpp,$(BUILD)/%.o,$(wildcard $(SELF_DIR)/driver/*.cpp))
 
-.PHONY: all unit driver run-unit clean
+.PHONY: all unit driver run-unit clean FORCE
 
 all: unit driver
 unit: $(BUILD)/unit_tests
@@ -30,6 +30,8 @@ run-unit: unit
 	$(TOP_DIR)/scripts/run-unit-tests.sh '$(or $(FILTER),*)'
 
 $(LIB_OBJS) $(UNIT_OBJS): LOCAL_CXXFLAGS := $(SANITIZE) -I$(LIB_DIR)/include
+# LibraryTest.cpp runs the library on the real driver.
+$(DRIVER_OBJS): LOCAL_CXXFLAGS := -I$(LIB_DIR)/include
 
 $(BUILD)/lib/%.o: $(LIB_DIR)/%.cpp
 	@mkdir -p $(@D)
@@ -42,8 +44,14 @@ $(BUILD)/%.o: $(SELF_DIR)/%.cpp
 $(BUILD)/unit_tests: $(LIB_OBJS) $(UNIT_OBJS)
 	$(CXX) $(SANITIZE) $(LDFLAGS) $^ -o $@ $(GTEST)
 
-$(BUILD)/driver_tests: $(DRIVER_OBJS)
+$(BUILD)/driver_tests: $(DRIVER_OBJS) $(STATIC_LIB)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(GTEST)
+
+# The library's own Makefile decides whether to rebuild.
+$(STATIC_LIB): FORCE
+	$(MAKE) -C $(LIB_DIR)
+
+FORCE:
 
 clean:
 	$(RM) -r $(BUILD)

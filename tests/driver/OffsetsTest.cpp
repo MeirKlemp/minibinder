@@ -95,6 +95,11 @@ TEST_F(Offsets, UnknownType) {
     }
 }
 
+TEST_F(Offsets, PointerZero) {
+    Payload payload({ ptr(0) });
+    expectRejected(carrying(handle(0), 0, payload), EINVAL);
+}
+
 TEST_F(Offsets, UnknownHandle) {
     for (std::uint64_t number :
          { std::uint64_t{ 1234 }, ~std::uint64_t{ 0 }, std::uint64_t{ 1 } << 32 }) {

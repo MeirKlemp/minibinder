@@ -57,6 +57,15 @@ TEST_F(ParcelBinder, IsWrittenAsTheDriverExpects) {
     EXPECT_EQ(refs[1].type, static_cast<__u32>(MINIB_HANDLE));
 }
 
+TEST_F(ParcelBinder, NullThrowsAndWritesNothing) {
+    Parcel parcel;
+    parcel.writeInt32(1);
+    EXPECT_THROW(parcel.writeBinder(nullptr), std::invalid_argument);
+    EXPECT_EQ(parcel.size(), 4u);
+    EXPECT_EQ(parcel.dataPosition(), 4u);
+    EXPECT_EQ(parcel.offsetsSize(), 0u);
+}
+
 TEST_F(ParcelBinder, IsAlignedAfterAnyPosition) {
     auto binder = newBinder();
     Parcel parcel;

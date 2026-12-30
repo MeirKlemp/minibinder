@@ -174,6 +174,32 @@ TEST(ThreadExit, UnreadAcquireWakesABlockedLooper) {
     threadExit(device);
 }
 
+TEST(ThreadExit, UnreadReleaseGoesToALooper) {
+    Manager service([](Device &device, Channel &channel) {
+        Event event = expectNext(device, MBR_TRANSACTION);
+        reply(device);
+        channel.receive();
+        freeBuffer(device, event);
+        channel.send();
+    });
+    Device device;
+    Thread sender([&] {
+        Payload payload({ ptr(OBJECT) });
+        write(device,
+              Commands().add(MBC_TRANSACTION, carrying(handle(0), 0, payload)));
+        expectNext(device, MBR_ACQUIRE, OBJECT);
+        expectNext(device, MBR_TRANSACTION_COMPLETE);
+        expectNext(device, MBR_REPLY);
+        service.send();
+        service.receive();
+        write(device, MBC_ACQUIRE_DONE, ptr(OBJECT));
+        EXPECT_EQ(device.ioctl(MINIB_THREAD_EXIT), 0);
+    });
+    sender.join();
+    write(device, MBC_ENTER_LOOPER);
+    expectNext(device, MBR_RELEASE, OBJECT);
+}
+
 TEST(ThreadExit, PayloadsStayAndAnotherThreadCanFreeThem) {
     Manager service([](Device &device, Channel &channel) {
         write(device, MBC_EXIT_LOOPER);

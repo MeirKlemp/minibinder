@@ -1,5 +1,6 @@
 #include "Fixtures.h"
 
+#include <csignal>
 #include <grp.h>
 #include <sys/ioctl.h>
 
@@ -197,6 +198,90 @@ TEST(Close, CallerOfATransactionInProgressGetsDeadReply) {
     expectError(device, MBR_DEAD_REPLY, ESRCH);
 }
 
+namespace {
+
+// Takes an object, and calls it while it handles the next transaction.
+void callTheNext(Device &device, Channel &channel) {
+    minib_object_ref object = takeObject(device);
+    expectNext(device, MBR_TRANSACTION);
+    call(device, transaction(object, 0));
+    channel.send();
+}
+
+void giveObjectAndReplyLater(Device &device, Channel &channel) {
+    giveObject(device);
+    write(device, MBC_ENTER_LOOPER);
+    channel.send();
+    expectNext(device, MBR_TRANSACTION);
+    channel.send();
+    channel.receive();
+    reply(device);
+}
+
+} // namespace
+
+// The process dies while it waits for a reply itself. A chain of calls ends from
+// its last one, so its caller waits for that too.
+TEST(Close, CallerWaitsForTheNestedCallOfADeadProcess) {
+    Manager middle(callTheNext);
+    Peer last(giveObjectAndReplyLater);
+    last.receive();
+    Device device;
+    call(device, transaction(handle(0), 0));
+    middle.receive();
+    last.receive();
+    middle.kill();
+    expectNothing(device);
+    last.send();
+    expectError(device, MBR_DEAD_REPLY, ESRCH);
+    expectNothing(device);
+}
+
+TEST(Close, CallerGetsDeadReplyWhenTheWholeChainIsDead) {
+    Manager middle(callTheNext);
+    Peer last(giveObjectAndReplyLater);
+    last.receive();
+    Device device;
+    call(device, transaction(handle(0), 0));
+    middle.receive();
+    last.receive();
+    middle.kill();
+    last.kill();
+    expectError(device, MBR_DEAD_REPLY, ESRCH);
+}
+
+// Without waiting for the process to exit.
+TEST(Close, ContextManagerIsGoneOnceTheDeadReplyIsRead) {
+    Device device;
+    for (int i = 0; i < 20; i++) {
+        Process service(guarded([] {
+            Device own;
+            becomeManager(own);
+            expectNext(own, MBR_TRANSACTION);
+            ::kill(getpid(), SIGKILL);
+        }));
+        // Until there is a context manager. The error of a call without one is an
+        // MBR_DEAD_REPLY too, but comes without an MBR_TRANSACTION_COMPLETE.
+        for (;;) {
+            write(device,
+                  Commands().add(MBC_TRANSACTION, transaction(handle(0), 0)));
+            auto event = device.next();
+            ASSERT_TRUE(event);
+            if (event->cmd == MBR_TRANSACTION_COMPLETE)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expectNext(device, MBR_DEAD_REPLY);
+        // As this process never dies, check with one that does.
+        Process next(guarded([] {
+            Device own(0);
+            EXPECT_EQ(setContextManager(own, ptr(OBJECT)), 0);
+        }));
+        next.join();
+        service.kill();
+    }
+}
+
 TEST(Close, KilledProcessIsDead) {
     Manager service([](Device &, Channel &) {});
     Device device;
@@ -236,6 +321,21 @@ TEST(Close, ReleasesHandlesInPayloadsThatWereNotFreed) {
     expectNext(device, MBR_TRANSACTION);
     replyObject(device);
     client.receive();
+    client.kill();
+    expectNext(device, MBR_RELEASE, OBJECT);
+}
+
+TEST(Close, ReleasesHandlesInPayloadsThatWereNotRead) {
+    Peer client([](Device &device, Channel &channel) {
+        channel.receive();
+        call(device, transaction(handle(0), 0));
+    });
+    Device device;
+    becomeManager(device);
+    client.send();
+    expectNext(device, MBR_TRANSACTION);
+    replyObject(device);
+    expectNothing(device);
     client.kill();
     expectNext(device, MBR_RELEASE, OBJECT);
 }

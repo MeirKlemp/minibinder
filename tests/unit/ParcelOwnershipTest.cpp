@@ -77,6 +77,23 @@ TEST_F(ParcelOwnership, MoveTakesEverything) {
     expectSample(moved);
 }
 
+TEST_F(ParcelOwnership, MovedFromIsEmptyAndUsable) {
+    for (bool borrowed : { false, true }) {
+        Parcel parcel = borrowed ? borrow(sample()) : sample();
+        parcel.setError(-EPERM);
+        parcel.setDataPosition(4);
+        Parcel moved(std::move(parcel));
+        EXPECT_EQ(parcel.size(), 0u);
+        EXPECT_EQ(parcel.dataPosition(), 0u);
+        EXPECT_EQ(parcel.offsetsSize(), 0u);
+        EXPECT_EQ(parcel.error(), 0);
+        parcel.writeInt32(8);
+        parcel.setDataPosition(0);
+        EXPECT_EQ(parcel.readInt32(), 8);
+        expectSample(moved);
+    }
+}
+
 TEST_F(ParcelOwnership, AssignmentReplacesTheContent) {
     auto old = newBinder();
     std::weak_ptr<Binder> weak = old;
@@ -242,4 +259,24 @@ TEST_F(ParcelOwnership, NestedInBorrowedOutlivesIt) {
     EXPECT_EQ(gFrees, 1);
     ASSERT_TRUE(result);
     expectSample(*result);
+}
+
+TEST_F(ParcelOwnership, BorrowedWithoutACallback) {
+    alignas(8) const std::uint8_t data[4] = { 5, 0, 0, 0 };
+    {
+        Parcel parcel(data, sizeof(data), nullptr, 0, nullptr);
+        EXPECT_EQ(parcel.readInt32(), 5);
+        // Copies the data, which gives up the buffer.
+        parcel.writeInt32(6);
+        parcel.setDataPosition(0);
+        EXPECT_EQ(parcel.readInt32(), 5);
+    }
+    EXPECT_EQ(data[0], 5);
+}
+
+TEST_F(ParcelOwnership, BadBorrowedSizeThrows) {
+    for (std::uint32_t size : { 1u, 5u, 7u })
+        EXPECT_THROW(borrow("12345678", size), std::invalid_argument) << size;
+    // The buffers were freed.
+    EXPECT_EQ(gFrees, 3);
 }

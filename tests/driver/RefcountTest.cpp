@@ -99,10 +99,42 @@ TEST(Refcount, EveryPayloadKeepsTheObject) {
     expectNext(device, MBR_RELEASE, OBJECT);
 }
 
+TEST(Refcount, EveryProcessKeepsTheObject) {
+    auto client = [](Device &device, Channel &channel) {
+        channel.receive();
+        Event event = callAndWait(device, transaction(handle(0), 0));
+        channel.send();
+        channel.receive();
+        freeBuffer(device, event);
+        channel.send();
+    };
+    Peer first(client);
+    Peer second(client);
+    Device device;
+    becomeManager(device);
+    first.send();
+    expectNext(device, MBR_TRANSACTION);
+    replyObject(device);
+    first.receive();
+    second.send();
+    expectNext(device, MBR_TRANSACTION);
+    Payload payload({ ptr(OBJECT) });
+    reply(device, carrying({}, 0, payload));
+    second.receive();
+    first.send();
+    first.receive();
+    expectNothing(device);
+    second.send();
+    second.receive();
+    expectNext(device, MBR_RELEASE, OBJECT);
+    expectNothing(device);
+}
+
 TEST(Refcount, ReleaseWaitsForAcquireDone) {
     Manager service([](Device &device, Channel &channel) {
         Event event = expectNext(device, MBR_TRANSACTION);
         reply(device);
+        channel.receive();
         freeBuffer(device, event);
         channel.send();
     });
@@ -113,10 +145,39 @@ TEST(Refcount, ReleaseWaitsForAcquireDone) {
     expectNext(device, MBR_TRANSACTION_COMPLETE);
     expectNext(device, MBR_REPLY);
     write(device, MBC_ENTER_LOOPER);
+    service.send();
     service.receive();
     expectNothing(device);
     write(device, MBC_ACQUIRE_DONE, ptr(OBJECT));
     expectNext(device, MBR_RELEASE, OBJECT);
+}
+
+// The thread that writes the MBC_ACQUIRE_DONE isn't a looper.
+TEST(Refcount, LooperReadsTheReleaseThatWaitedForAcquireDone) {
+    Manager service([](Device &device, Channel &channel) {
+        Event event = expectNext(device, MBR_TRANSACTION);
+        reply(device);
+        channel.receive();
+        freeBuffer(device, event);
+        channel.send();
+    });
+    Device device;
+    std::atomic<pid_t> tid = 0;
+    Thread looper([&] {
+        write(device, MBC_ENTER_LOOPER);
+        tid = gettid();
+        expectNext(device, MBR_RELEASE, OBJECT);
+    });
+    Payload payload({ ptr(OBJECT) });
+    write(device, Commands().add(MBC_TRANSACTION, carrying(handle(0), 0, payload)));
+    expectNext(device, MBR_ACQUIRE, OBJECT);
+    expectNext(device, MBR_TRANSACTION_COMPLETE);
+    expectNext(device, MBR_REPLY);
+    service.send();
+    service.receive();
+    waitUntilAsleep(tid);
+    write(device, MBC_ACQUIRE_DONE, ptr(OBJECT));
+    looper.join();
 }
 
 TEST(Refcount, ObjectCanBeSentAgainAfterItsRelease) {
@@ -135,15 +196,38 @@ TEST(Refcount, ObjectCanBeSentAgainAfterItsRelease) {
     service.send();
     expectNext(device, MBR_RELEASE, OBJECT);
 
-    // It isn't the first time that it is sent, so the MBR_ACQUIRE can come later.
-    Payload payload({ ptr(OBJECT) });
-    write(device, Commands().add(MBC_TRANSACTION, carrying(handle(0), 0, payload)));
-    auto events = expectInAnyOrder(
-        device, { MBR_ACQUIRE, MBR_TRANSACTION_COMPLETE, MBR_REPLY });
-    expectObject(events[0].object, ptr(OBJECT));
-    write(device, MBC_ACQUIRE_DONE, ptr(OBJECT));
+    // The same as the first time.
+    sendObject(device, MBC_TRANSACTION, handle(0));
+    expectNext(device, MBR_REPLY);
     service.send();
     expectNext(device, MBR_RELEASE, OBJECT);
+}
+
+// Nobody uses the object by the time that its MBR_ACQUIRE would be read.
+TEST(Refcount, ShortUseIsNotRead) {
+    Manager service([](Device &device, Channel &channel) {
+        Event event = expectNext(device, MBR_TRANSACTION);
+        freeBuffer(device, event);
+        reply(device);
+        channel.send();
+    });
+    Device device;
+    write(device, MBC_ENTER_LOOPER);
+    Payload payload({ ptr(OBJECT) });
+    write(device, Commands().add(MBC_TRANSACTION, carrying(handle(0), 0, payload)));
+    service.receive();
+    expectNext(device, MBR_TRANSACTION_COMPLETE);
+    expectNext(device, MBR_REPLY);
+    expectNothing(device);
+}
+
+TEST(Refcount, ObjectOfAFailedTransactionIsNotRead) {
+    Manager service([](Device &, Channel &) {});
+    Device device;
+    write(device, MBC_ENTER_LOOPER);
+    Payload payload({ ptr(OBJECT), handle(1234) });
+    callFails(device, carrying(handle(0), 0, payload), MBR_FAILED_REPLY, EINVAL);
+    expectNothing(device);
 }
 
 TEST(Refcount, AcquireKeepsTheHandleAfterThePayload) {
@@ -276,12 +360,32 @@ TEST(Refcount, ProcessCanAcquireItsOwnObject) {
     expectNext(device, MBR_RELEASE, OBJECT);
 }
 
+TEST(Refcount, ExcessReleaseOfAnOwnObjectIsIgnored) {
+    Device device(0);
+    becomeManager(device);
+    write(device, MBC_RELEASE, ptr(MANAGER));
+    write(device,
+          Commands().add(MBC_ACQUIRE, ptr(MANAGER)).add(MBC_RELEASE, ptr(MANAGER)));
+    write(device, MBC_RELEASE, ptr(MANAGER));
+    expectNothing(device);
+}
+
 TEST(Refcount, AcquireDoneWithoutAnAcquireFailsWithEINVAL) {
     Device device(0);
     IoResult result = device.write(
         Commands().add(MBC_EXIT_LOOPER).add(MBC_ACQUIRE_DONE, ptr(OBJECT)));
     EXPECT_EQ(result.error, EINVAL);
     EXPECT_EQ(result.writeConsumed, sizeof(std::uint32_t));
+}
+
+TEST(Refcount, AcquireDoneBeforeTheAcquireIsReadFailsWithEINVAL) {
+    Device device(0);
+    ASSERT_EQ(setContextManager(device, ptr(MANAGER)), 0);
+    Commands commands;
+    commands.add(MBC_ACQUIRE_DONE, ptr(MANAGER));
+    EXPECT_EQ(device.write(commands).error, EINVAL);
+    expectNext(device, MBR_ACQUIRE, MANAGER);
+    write(device, commands);
 }
 
 TEST(Refcount, SecondAcquireDoneFailsWithEINVAL) {

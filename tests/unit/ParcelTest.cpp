@@ -273,6 +273,101 @@ TEST(Parcel, ErrorIsKeptUntilCleared) {
     EXPECT_EQ(parcel.error(), 0);
 }
 
+TEST(Parcel, SetSizeGrowsTheCapacity) {
+    Parcel parcel;
+    parcel.writeInt32(5);
+    std::uint32_t size = parcel.capacity() + 100;
+    parcel.setSize(size);
+    EXPECT_EQ(parcel.size(), size);
+    EXPECT_GE(parcel.capacity(), size);
+    parcel.setDataPosition(0);
+    EXPECT_EQ(parcel.readInt32(), 5);
+    while (parcel.dataAvailable())
+        ASSERT_EQ(parcel.readInt32(), 0);
+}
+
+TEST(Parcel, BadPositionThrowsAndChangesNothing) {
+    Parcel parcel;
+    parcel.writeInt32(1);
+    parcel.writeInt32(2);
+    parcel.setDataPosition(4);
+    for (std::uint32_t position : { 12u, UINT_MAX - 3, UINT_MAX, 1u, 2u, 7u })
+        EXPECT_THROW(parcel.setDataPosition(position), std::invalid_argument);
+    EXPECT_EQ(parcel.dataPosition(), 4u);
+    EXPECT_EQ(parcel.readInt32(), 2);
+}
+
+TEST(Parcel, UnalignedSizeThrowsAndChangesNothing) {
+    Parcel parcel(100);
+    parcel.writeInt32(1);
+    parcel.writeInt32(2);
+    for (std::uint32_t size : { 1u, 6u, 7u, 9u })
+        EXPECT_THROW(parcel.setSize(size), std::invalid_argument);
+    EXPECT_EQ(parcel.size(), 8u);
+    EXPECT_EQ(parcel.dataPosition(), 8u);
+}
+
+TEST(Parcel, ReadInplaceOfNothingFails) {
+    Parcel parcel = borrowWords({ 1, 2 });
+    EXPECT_EQ(parcel.readInplace(0), nullptr);
+    EXPECT_EQ(parcel.dataPosition(), 0u);
+}
+
+TEST(Parcel, FailedReadKeepsThePosition) {
+    // After the first word, one is left. It's a length that is too long.
+    Parcel parcel = borrowWords({ 0, 100 });
+    parcel.setDataPosition(4);
+    EXPECT_FALSE(parcel.readInt64());
+    EXPECT_FALSE(parcel.readUint64());
+    EXPECT_FALSE(parcel.readIntegral<long long>());
+    EXPECT_EQ(parcel.readInplace(5), nullptr);
+    EXPECT_FALSE(parcel.readString());
+    EXPECT_FALSE(parcel.readBinder());
+    EXPECT_FALSE(parcel.readRange<std::vector<int>>());
+    EXPECT_FALSE(parcel.readParcelable<Parcel>());
+    EXPECT_EQ(parcel.dataPosition(), 4u);
+    EXPECT_EQ(parcel.readInt32(), 100);
+    EXPECT_FALSE(parcel.readInt8());
+    EXPECT_FALSE(parcel.readBoolean());
+    EXPECT_EQ(parcel.dataPosition(), 8u);
+}
+
+namespace {
+
+template <class T> class ParcelIntegral : public testing::Test {};
+using Integrals =
+    testing::Types<bool, char, signed char, unsigned char, wchar_t, char8_t,
+                   char16_t, char32_t, short, unsigned short, int, unsigned, long,
+                   unsigned long, long long, unsigned long long>;
+
+} // namespace
+
+TYPED_TEST_SUITE(ParcelIntegral, Integrals);
+
+TYPED_TEST(ParcelIntegral, RoundTrips) {
+    using Limits = std::numeric_limits<TypeParam>;
+    Parcel parcel;
+    for (TypeParam value : { Limits::min(), Limits::max(), TypeParam(1) })
+        parcel.template writeIntegral<TypeParam>(value);
+    parcel.setDataPosition(0);
+    for (TypeParam value : { Limits::min(), Limits::max(), TypeParam(1) })
+        EXPECT_TRUE(parcel.template readIntegral<TypeParam>() == value);
+    EXPECT_FALSE(parcel.template readIntegral<TypeParam>());
+}
+
+TEST(ParcelIntegralLayout, IsTheSameAsTheFixedSizeMethods) {
+    Parcel parcel;
+    parcel.writeIntegral<long long>(-5);
+    parcel.writeIntegral<char16_t>(6);
+    parcel.writeIntegral<signed char>(-7);
+    parcel.writeIntegral(true);
+    parcel.setDataPosition(0);
+    EXPECT_EQ(parcel.readInt64(), -5);
+    EXPECT_EQ(parcel.readUint16(), 6);
+    EXPECT_EQ(parcel.readInt8(), -7);
+    EXPECT_EQ(parcel.readBoolean(), true);
+}
+
 TEST(Parcel, CanBePrinted) {
     Parcel parcel;
     parcel.writeString("hello");

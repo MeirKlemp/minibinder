@@ -12,7 +12,7 @@ mount -t tmpfs tmpfs /tmp
 ln -s /proc/self/fd /dev/fd
 
 # A kernel report that means a bug, whatever the test itself says.
-BAD='WARNING:|BUG:|BUG |KASAN|UBSAN|Oops|general protection|refcount_t|deadlock|lock held|invalid wait context|suspicious RCU|blocked for more|VM_FAULT_OOM|Objects remaining|unreferenced object'
+BAD='WARNING:|BUG:|BUG |KASAN|UBSAN|Oops|general protection|refcount_t|deadlock|lock held|invalid wait context|suspicious RCU|blocked for more|VM_FAULT_OOM|Objects remaining|unreferenced object|pagealloc: |Bad pagetable|detected stall|detected expedited stall'
 
 report_kernel()
 {

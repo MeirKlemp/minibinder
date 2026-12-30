@@ -125,6 +125,41 @@ TEST(Object, HandleZeroBecomesThePointerOfTheContextManager) {
     callAndWait(device, carrying(handle(0), 0, payload));
 }
 
+TEST(Object, OfTheContextManagerBecomesANormalHandle) {
+    Manager service([](Device &device, Channel &) {
+        Payload payload({ ptr(MANAGER) });
+        expectNext(device, MBR_TRANSACTION);
+        reply(device, carrying({}, 0, payload));
+        Event event = expectNext(device, MBR_TRANSACTION);
+        expectObject(event.transaction.target, ptr(MANAGER));
+        EXPECT_EQ(event.transaction.code, 5u);
+        reply(device);
+    });
+    Device device;
+    minib_object_ref object = lookUp(device);
+    EXPECT_EQ(object.type, static_cast<__u32>(MINIB_HANDLE));
+    EXPECT_NE(object.ref, 0u);
+    callAndWait(device, transaction(object, 5));
+}
+
+TEST(Object, StaysAPointerInACallToTheOwnProcess) {
+    Device device;
+    becomeManager(device);
+    Payload payload({ ptr(OBJECT), handle(0) });
+    write(device,
+          Commands().add(MBC_TRANSACTION, carrying(ptr(MANAGER), 0, payload)));
+    expectNext(device, MBR_ACQUIRE, OBJECT);
+    expectNext(device, MBR_TRANSACTION_COMPLETE);
+    Event event = expectNext(device, MBR_TRANSACTION);
+    write(device, MBC_ACQUIRE_DONE, ptr(OBJECT));
+    expectObject(objectAt(device, event, 0), ptr(OBJECT));
+    expectObject(objectAt(device, event, 1), ptr(MANAGER));
+    freeBuffer(device, event);
+    expectNext(device, MBR_RELEASE, OBJECT);
+    reply(device);
+    expectNext(device, MBR_REPLY);
+}
+
 TEST(Object, TheRestOfThePayloadIsUntouched) {
     Manager service([](Device &device, Channel &) {
         Event event = expectNext(device, MBR_TRANSACTION);

@@ -77,17 +77,30 @@ TEST(Fork, ChildSharesHandlesAndSendsAsTheOwner) {
         guarded([&] { callAndWait(device, transaction(object, owner)); }));
 }
 
+TEST(Fork, ChildSendsWithItsOwnUser) {
+    Manager service([](Device &device, Channel &) {
+        Event event = expectNext(device, MBR_TRANSACTION);
+        EXPECT_EQ(event.transaction.sender_pid, event.transaction.code);
+        EXPECT_EQ(event.transaction.sender_euid, 1234u);
+        reply(device);
+    });
+    Device device;
+    auto owner = static_cast<std::uint32_t>(getpid());
+    Process child(guarded([&] {
+        ASSERT_EQ(setresuid(1234, 1234, 1234), 0);
+        callAndWait(device, transaction(handle(0), owner));
+    }));
+}
+
 // An object that the parent sent belongs to the child too.
 TEST(Fork, ChildSharesObjects) {
     Device device;
     becomeManager(device);
     Process child(guarded([&] {
-        write(device,
-              Commands().add(MBC_TRANSACTION, transaction(ptr(MANAGER), 6)));
-        auto events =
-            expectInAnyOrder(device, { MBR_TRANSACTION_COMPLETE, MBR_TRANSACTION });
-        EXPECT_EQ(events[1].transaction.code, 6u);
-        expectObject(events[1].transaction.target, ptr(MANAGER));
+        call(device, transaction(ptr(MANAGER), 6));
+        Event event = expectNext(device, MBR_TRANSACTION);
+        EXPECT_EQ(event.transaction.code, 6u);
+        expectObject(event.transaction.target, ptr(MANAGER));
     }));
 }
 

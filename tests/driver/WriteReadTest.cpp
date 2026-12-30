@@ -104,16 +104,37 @@ TEST(Write, DoesNothingWhenEverythingWasConsumed) {
     EXPECT_EQ(wr.write_consumed, sizeof(BAD_COMMAND));
 }
 
-// The result isn't specified, only provoke it.
-TEST(Write, ConsumedBeyondTheSizeIsHarmless) {
+TEST(Write, ConsumedBeyondTheSizeDoesNothing) {
     Device device(0);
-    for (std::uint32_t consumed : { 5u, 0x7fffffffu, 0xfffffffcu, 0xffffffffu }) {
-        minib_write_read wr = writing(&ENTER_LOOPER, 4);
+    acquireManager(device);
+    // Would run if the driver only looked at the end of the buffer.
+    Commands commands;
+    commands.add(MBC_ACQUIRE_DONE, ptr(MANAGER));
+    auto size = static_cast<std::uint32_t>(commands.bytes.size());
+    for (std::uint32_t consumed :
+         { size + 1, 0x7fffffffu, 0xfffffffcu, 0xffffffffu, 0u - size }) {
+        minib_write_read wr = writing(commands.bytes.data(), size);
         wr.write_consumed = consumed;
-        device.ioctl(MINIB_WRITE_READ, &wr);
+        EXPECT_EQ(device.ioctl(MINIB_WRITE_READ, &wr), EINVAL) << consumed;
+        EXPECT_EQ(wr.write_consumed, consumed);
     }
-    minib_ping ping = { .in = 1, .out = 0 };
-    EXPECT_EQ(device.ioctl(MINIB_PING, &ping), 0);
+    expectAcquireDoneDidNotRun(device);
+}
+
+TEST(Write, LeftoverBytesFailWithEINVAL) {
+    for (std::size_t left : { 1, 2, 3 }) {
+        Device device(0);
+        acquireManager(device);
+        Commands commands;
+        commands.add(MBC_ACQUIRE_DONE, ptr(MANAGER));
+        std::size_t done = commands.bytes.size();
+        commands.raw(&ENTER_LOOPER, left);
+        IoResult result = device.writeRead(commands, 1024);
+        EXPECT_EQ(result.error, EINVAL) << left;
+        EXPECT_EQ(result.writeConsumed, done) << left;
+        EXPECT_EQ(result.readConsumed, 0u) << left;
+        expectAcquireDoneRan(device);
+    }
 }
 
 TEST(Write, UnknownCommandFailsWithENOTTY) {
@@ -381,6 +402,24 @@ TEST(Read, TransactionIsTheLastInItsRead) {
     }
 }
 
+// The error of a call that comes while the reply is still unread.
+TEST(Read, ReplyIsTheLastInItsRead) {
+    Manager service([](Device &device, Channel &channel) {
+        expectNext(device, MBR_TRANSACTION);
+        reply(device);
+        channel.send();
+    });
+    Device device;
+    call(device, transaction(handle(0), 0));
+    service.receive();
+    write(device, Commands().add(MBC_TRANSACTION, transaction(handle(0), 0)));
+    IoResult result = readSome(device);
+    ASSERT_EQ(result.error, 0);
+    ASSERT_EQ(result.events.size(), 1u);
+    EXPECT_EQ(eventName(result.events[0].cmd), "MBR_REPLY");
+    expectNext(device, MBR_FAILED_REPLY);
+}
+
 TEST(Read, SizeUnderFourFailsWithENOSPCWithoutBlocking) {
     Device device(0);
     for (std::uint32_t size : { 1u, 2u, 3u })
@@ -393,6 +432,18 @@ TEST(Read, SizeUnderFourFailsAlsoWithSomethingToRead) {
     for (std::uint32_t size : { 1u, 2u, 3u })
         EXPECT_EQ(device.read(size).error, ENOSPC) << size;
     expectNext(device, MBR_ACQUIRE, MANAGER);
+}
+
+TEST(Read, SizeUnderFourStillWrites) {
+    Device device(0);
+    acquireManager(device);
+    Commands commands;
+    commands.add(MBC_ACQUIRE_DONE, ptr(MANAGER));
+    IoResult result = device.writeRead(commands, 2);
+    EXPECT_EQ(result.error, ENOSPC);
+    EXPECT_EQ(result.writeConsumed, commands.bytes.size());
+    EXPECT_EQ(result.readConsumed, 0u);
+    expectAcquireDoneRan(device);
 }
 
 TEST(Read, UnwritableBufferFailsWithEFAULT) {

@@ -21,6 +21,7 @@ driver behaves differently, the driver is wrong.
 - The connection belongs to the process that opened it. A forked child can use the
   inherited fd for ioctls. Its threads then act as more threads of that connection: they
   share its objects and handles, and `sender_pid` is the process that opened the device.
+  `sender_euid` is the child's own.
   They can't read payloads, as the child has no mapping. The child can also open the
   device itself, which gives it a connection of its own.
 - The connection closes when the last copy of the fd is closed and the process has no
@@ -31,8 +32,10 @@ driver behaves differently, the driver is wrong.
   the connection return from their reads, exactly like `MINIB_RETURN_FROM_LOOPER`. So a
   thread that is blocked in a read doesn't keep the connection open. If other copies
   remain, nothing else changes and the threads can read again.
-- When it closes, callers waiting for the process get `MBR_DEAD_REPLY`, its handles are
-  released, and it stops being the context manager.
+- When it closes, callers waiting for the process get `MBR_DEAD_REPLY`, see "Errors". Its
+  handles are released, also those in payloads that it didn't free or didn't read.
+- It stops being the context manager before any caller can read that `MBR_DEAD_REPLY`, so
+  then `MINIB_SET_CTX_MANAGER` can succeed.
 
 ## Mapping the receive buffer
 
@@ -65,7 +68,8 @@ All of them fail with `EFAULT` on a bad pointer, and unknown ones with `ENOTTY`.
   `MBR_DEAD_REPLY` of the calling thread, as a negative errno, or 0. Reading it doesn't
   clear it. It is only valid until the thread writes its next command.
 - `MINIB_RETURN_FROM_LOOPER`: makes every thread of the process that has used the device
-  return from its current read, or from its next `MINIB_WRITE_READ` if it isn't reading.
+  return from its current read, or from its next `MINIB_WRITE_READ` if it isn't reading,
+  even if that one only writes. Several calls before that count as one.
   The read succeeds, possibly with nothing in it. This includes threads that wait for a
   reply, which can simply read again.
 - `MINIB_THREAD_EXIT`: the calling thread is done with the device. Call it before the
@@ -95,11 +99,14 @@ followed directly by its struct, if it has one. A size of 0 skips that half. A s
 - If a command is refused, the ioctl fails, `write_consumed` points at that command, the
   commands before it stay done, and nothing is read:
   - `ENOTTY`: unknown command.
-  - `EINVAL`: the struct doesn't fit in the rest of the buffer.
+  - `EINVAL`: the struct doesn't fit in the rest of the buffer, or the 1 to 3 bytes that
+    are left are too few for a command.
   - `EFAULT`: the buffer can't be read.
-- A transaction or reply that can't be sent is not an ioctl failure. The thread reads an
-  `MBR_FAILED_REPLY` or `MBR_DEAD_REPLY`. Writing stops after that command, and nothing
-  more is written until the thread has read the error.
+- If `write_consumed` is bigger than `write_size`, the ioctl fails with `EINVAL` and does
+  nothing.
+- A transaction that can't be sent, or a reply with nothing to answer, is not an ioctl
+  failure. The thread reads an `MBR_FAILED_REPLY` or `MBR_DEAD_REPLY`. Writing stops after
+  that command, and nothing more is written until the thread has read the error.
 
 ### Reading
 
@@ -109,7 +116,8 @@ followed directly by its struct, if it has one. A size of 0 skips that half. A s
 - A successful read can be empty. Read again.
 - If the next command doesn't fit and nothing was read, fails with `ENOSPC`. The command
   stays queued. If something was read, it succeeds with what did fit.
-- A `read_size` of 1 to 3 always fails with `ENOSPC`, without blocking.
+- A `read_size` of 1 to 3 always fails with `ENOSPC`, without blocking. The commands
+  in the same ioctl are still written.
 - A signal interrupts it, with `EINTR` or a restart. Restarting doesn't repeat commands
   that were already written.
 
@@ -124,7 +132,7 @@ If it can't be sent, the caller reads only the error, without the complete.
 
 The target is a handle, or a pointer to an object of the calling process that the driver
 already knows. A process can call its own objects. The calling thread itself then reads
-the transaction.
+the transaction, after its `MBR_TRANSACTION_COMPLETE`. The same goes for the reply.
 
 ### Who receives it
 
@@ -152,9 +160,10 @@ It can carry a number, and doesn't need to be freed.
 - `MBC_REPLY` answers the last transaction the thread received and hasn't answered yet.
   `target` is ignored, and arrives as zeros. The other fields work as in a transaction.
 - The thread that replies reads `MBR_TRANSACTION_COMPLETE`.
-- That is also what it reads if the reply can't be delivered, for example because it is
-  too big for the caller's buffer or the caller is dead. The caller, if alive, reads
-  `MBR_FAILED_REPLY`.
+- That is also what it reads if the reply can't be delivered, for whatever reason: the
+  payload can't be read, has a bad object or is too big for the caller's buffer, or the
+  caller is dead. The caller, if alive, reads `MBR_FAILED_REPLY` with the reason from
+  "Errors".
 - With nothing to answer, or while waiting for a reply itself, the thread that replies
   reads `MBR_FAILED_REPLY` with `EINVAL`.
 
@@ -162,19 +171,22 @@ It can carry a number, and doesn't need to be freed.
 
 `MBR_DEAD_REPLY`, always with `ESRCH`:
 
-- The target's process is dead, or dies before it replies.
+- The target's process is dead, or dies before it replies. If the thread that handles the
+  transaction was itself waiting for a reply, the caller gets this only once that call
+  ends too, so a chain of calls always ends from its last one.
 - The thread that handles the transaction calls `MINIB_THREAD_EXIT` before it replies.
 - The target is handle 0 and there is no context manager.
 
 `MBR_FAILED_REPLY`:
 
 - `EINVAL`: the target is unknown or has a bad type.
-- `EINVAL`: the payload is bigger than the receiver's mapping, or it has none, also
-  after `munmap`.
+- `EINVAL`: the payload and its offsets are together bigger than the receiver's mapping,
+  or it has none, also after `munmap`.
 - `ENOSPC`: the receiver's buffer has no room right now.
 - `EFAULT`: `buffer` or `offsets` can't be read.
 - `EPROTO`: the thread is already waiting for a reply.
-- `ENOSPC`: the thread is already part of 64 unfinished transactions.
+- `ENOSPC`: the thread is already part of 64 unfinished transactions. A call to its own
+  process counts twice, once for each side.
 - Any error from "Objects in a payload".
 
 ## Objects in a payload
@@ -187,7 +199,7 @@ order. If any of them is bad, nothing is delivered:
 - `EFAULT`: the ref isn't fully inside the payload.
 - `EINVAL`: the offset isn't a multiple of 8.
 - `EINVAL`: the offsets aren't in increasing order, or two refs are the same or overlap.
-- `EINVAL`: the type is unknown.
+- `EINVAL`: the type is unknown, or it is a `MINIB_PTR` of 0.
 - `EINVAL`: the handle is unknown, its process is dead, or it is handle 0 and there is no
   context manager.
 
@@ -197,12 +209,15 @@ The driver rewrites each ref for the receiver:
 - Any other object becomes a handle in the receiver, `MINIB_HANDLE`. As long as the
   receiver uses that handle, the same object always gets the same one.
 - Handle 0 stays handle 0, unless the receiver is the context manager.
+- When the context manager sends its own object as a `MINIB_PTR`, the receiver gets a
+  normal handle and not 0. It keeps meaning that object when the context manager is
+  replaced.
 
 ## Freeing buffers
 
 `MBC_FREE_BUFFER` takes the `buffer` value of a received transaction or reply. It frees
 the payload and drops the references in it. The receiver must free every payload with a
-size over 0. An unknown buffer is ignored.
+size over 0. An unknown buffer is ignored, and so is a payload that wasn't read yet.
 
 ## References
 
@@ -212,8 +227,13 @@ The driver tells a process when others use its objects:
   `MBC_ACQUIRE_DONE`.
 - `MBR_RELEASE`: nobody uses it anymore. Never sent before the `MBC_ACQUIRE_DONE`.
 
-A thread that sends an object for the first time reads its `MBR_ACQUIRE` before the
-`MBR_TRANSACTION_COMPLETE`. Otherwise a looper of the process reads them.
+A thread that sends an object for the first time, or for the first time since its
+`MBR_RELEASE`, reads its `MBR_ACQUIRE` before the `MBR_TRANSACTION_COMPLETE`. Otherwise a
+looper of the process reads them. That includes an `MBR_RELEASE` that had to wait for the
+`MBC_ACQUIRE_DONE`, whichever thread wrote that.
+
+If nobody uses the object anymore by the time the `MBR_ACQUIRE` would be read, for example
+because the transaction failed, the process reads neither of the two.
 
 An object is in use while a payload that wasn't freed refers to it, while somebody
 acquired it, or while it is the context manager.
@@ -223,10 +243,11 @@ acquired it, or while it is the context manager.
   first.
 - A handle with no references left is gone, and using it is an error.
 - Acquiring or releasing something unknown, or releasing more than was acquired, is
-  ignored. The driver logs it.
+  ignored. The driver logs it, but not as a kernel warning.
 - For handle 0, both do nothing.
 - An unknown type fails the ioctl with `EINVAL`.
 - `MBC_ACQUIRE_DONE` that no `MBR_ACQUIRE` is waiting for fails the ioctl with `EINVAL`.
+  An `MBR_ACQUIRE` starts waiting when it is read.
 
 ## What libminibinder does with this
 
@@ -246,4 +267,5 @@ Don't depend on these, and don't test them:
 - What a freed payload's memory contains.
 - Which handle numbers are used, other than 0.
 - Which looper gets a transaction.
+- Which error is reported when several apply.
 - The debugfs file and the log messages.

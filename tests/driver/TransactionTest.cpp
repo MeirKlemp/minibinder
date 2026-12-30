@@ -2,17 +2,14 @@
 
 namespace {
 
-// The order in which a thread that calls its own process reads these two isn't
-// specified.
 Event callSelf(const Device &device, const minib_transaction_data &td) {
-    write(device, Commands().add(MBC_TRANSACTION, td));
-    return expectInAnyOrder(device,
-                            { MBR_TRANSACTION, MBR_TRANSACTION_COMPLETE })[0];
+    call(device, td);
+    return expectNext(device, MBR_TRANSACTION);
 }
 
 Event replySelf(const Device &device, const minib_transaction_data &td = {}) {
-    write(device, Commands().add(MBC_REPLY, td));
-    return expectInAnyOrder(device, { MBR_REPLY, MBR_TRANSACTION_COMPLETE })[0];
+    reply(device, td);
+    return expectNext(device, MBR_REPLY);
 }
 
 // A context manager that expects one transaction with code 99 and nothing before
@@ -263,6 +260,40 @@ TEST(Transaction, CallbackFromFurtherDownTheChainGoesToTheWaitingThread) {
     EXPECT_EQ(expectNext(device, MBR_REPLY).transaction.code, 3u);
 }
 
+// Only calls of the same chain go to a thread that waits for a reply.
+TEST(Transaction, UnrelatedCallDoesNotGoToAWaitingThread) {
+    Peer owner([](Device &device, Channel &channel) {
+        channel.receive();
+        giveObject(device);
+        write(device, MBC_ENTER_LOOPER);
+        channel.send();
+        expectNext(device, MBR_TRANSACTION);
+        channel.send();
+        channel.receive();
+        reply(device);
+    });
+    Peer client([](Device &device, Channel &channel) {
+        channel.receive();
+        call(device, transaction(handle(0), 9));
+        channel.send();
+        expectNext(device, MBR_REPLY);
+    });
+    Device device;
+    becomeManager(device);
+    owner.send();
+    minib_object_ref object = takeObject(device);
+    owner.receive();
+    call(device, transaction(object, 0));
+    owner.receive();
+    client.send();
+    client.receive();
+    expectNothing(device);
+    owner.send();
+    expectNext(device, MBR_REPLY);
+    EXPECT_EQ(expectNext(device, MBR_TRANSACTION).transaction.code, 9u);
+    reply(device);
+}
+
 TEST(TransactionError, NoContextManager) {
     Device device;
     callFails(device, transaction(handle(0), 0), MBR_DEAD_REPLY, ESRCH);
@@ -318,6 +349,27 @@ TEST(TransactionError, PayloadBiggerThanTheMapping) {
     callFails(device, transaction(handle(0), 1, big), MBR_FAILED_REPLY, EINVAL);
     auto fits = pattern(4096);
     callAndWait(device, transaction(handle(0), 2, fits));
+}
+
+TEST(TransactionError, OffsetsCountTowardTheMapping) {
+    Manager service(
+        [](Device &device, Channel &) {
+            Event event = expectNext(device, MBR_TRANSACTION);
+            EXPECT_EQ(event.transaction.size, 4092u);
+            expectObject(objectAt(device, event), ptr(MANAGER));
+            freeBuffer(device, event);
+            reply(device);
+        },
+        4096);
+    Device device;
+    minib_object_ref object = handle(0);
+    std::vector<std::uint32_t> offsets = { 0 };
+    std::vector<std::uint8_t> data(4096);
+    std::memcpy(&data[0], &object, sizeof(object));
+    callFails(device, transaction(handle(0), 0, data, offsets), MBR_FAILED_REPLY,
+              EINVAL);
+    data.resize(4092);
+    callAndWait(device, transaction(handle(0), 0, data, offsets));
 }
 
 TEST(TransactionError, PayloadOfOneMegabyteFits) {
@@ -453,6 +505,19 @@ TEST(TransactionError, SixtyFourUnfinishedTransactions) {
         reply(device, transaction({}, depth));
         EXPECT_EQ(expectNext(device, MBR_REPLY).transaction.code, depth - 1);
     }
+}
+
+TEST(TransactionError, CallsToTheOwnProcessCountTwice) {
+    Device device(0);
+    becomeManager(device);
+    for (std::uint32_t depth = 1; depth <= 32; depth++)
+        EXPECT_EQ(
+            callSelf(device, transaction(ptr(MANAGER), depth)).transaction.code,
+            depth);
+    callFails(device, transaction(ptr(MANAGER), 33), MBR_FAILED_REPLY, ENOSPC);
+    for (std::uint32_t depth = 32; depth > 0; depth--)
+        EXPECT_EQ(replySelf(device, transaction({}, depth)).transaction.code,
+                  depth);
 }
 
 TEST(TransactionError, FinishedTransactionsDoNotCount) {

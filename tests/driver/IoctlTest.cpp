@@ -140,6 +140,19 @@ TEST(ExtendedError, IsPerThread) {
     EXPECT_EQ(device.extendedError(), -ESRCH);
 }
 
+TEST(ExtendedError, IsOfAReplyThatFailsAfterAnotherError) {
+    Manager service([](Device &device, Channel &channel) {
+        expectNext(device, MBR_TRANSACTION);
+        channel.send();
+    });
+    Device device;
+    call(device, transaction(handle(0), 0));
+    service.receive();
+    callFails(device, transaction(handle(0), 0), MBR_FAILED_REPLY, EPROTO);
+    service.kill();
+    expectError(device, MBR_DEAD_REPLY, ESRCH);
+}
+
 TEST(ReturnFromLooper, WakesABlockedRead) {
     Device device(0);
     std::atomic<pid_t> tid = 0;
@@ -158,6 +171,25 @@ TEST(ReturnFromLooper, MakesTheNextReadReturn) {
     Device device(0);
     write(device, MBC_ENTER_LOOPER);
     ASSERT_EQ(device.ioctl(MINIB_RETURN_FROM_LOOPER), 0);
+    IoResult result = device.read();
+    EXPECT_EQ(result.error, 0);
+    EXPECT_EQ(result.readConsumed, 0u);
+    EXPECT_EQ(device.read(256, QUIET_MS).error, ETIMEDOUT);
+}
+
+TEST(ReturnFromLooper, IsUsedUpByAWrite) {
+    Device device(0);
+    write(device, MBC_ENTER_LOOPER);
+    ASSERT_EQ(device.ioctl(MINIB_RETURN_FROM_LOOPER), 0);
+    write(device, MBC_ENTER_LOOPER);
+    EXPECT_EQ(device.read(256, QUIET_MS).error, ETIMEDOUT);
+}
+
+TEST(ReturnFromLooper, SeveralCountAsOne) {
+    Device device(0);
+    write(device, MBC_ENTER_LOOPER);
+    for (int i = 0; i < 3; i++)
+        ASSERT_EQ(device.ioctl(MINIB_RETURN_FROM_LOOPER), 0);
     IoResult result = device.read();
     EXPECT_EQ(result.error, 0);
     EXPECT_EQ(result.readConsumed, 0u);
@@ -221,4 +253,25 @@ TEST(ReturnFromLooper, DoesNotLoseCommands) {
     ASSERT_EQ(setContextManager(device, ptr(MANAGER)), 0);
     ASSERT_EQ(device.ioctl(MINIB_RETURN_FROM_LOOPER), 0);
     expectNext(device, MBR_ACQUIRE, MANAGER);
+}
+
+TEST(ReturnFromLooper, WakesAReadThatWaitsForAReply) {
+    Manager service([](Device &device, Channel &channel) {
+        expectNext(device, MBR_TRANSACTION);
+        channel.receive();
+        reply(device, transaction({}, 5));
+    });
+    Device device;
+    std::atomic<pid_t> tid = 0;
+    Thread caller([&] {
+        call(device, transaction(handle(0), 0));
+        tid = gettid();
+        IoResult result = device.read();
+        EXPECT_EQ(result.error, 0);
+        EXPECT_EQ(result.readConsumed, 0u);
+        service.send();
+        EXPECT_EQ(expectNext(device, MBR_REPLY).transaction.code, 5u);
+    });
+    waitUntilAsleep(tid);
+    EXPECT_EQ(device.ioctl(MINIB_RETURN_FROM_LOOPER), 0);
 }
