@@ -35,10 +35,14 @@ concept ReadableRange =
 
 // A parcel keeps the binders in it alive: through the driver's buffer while it is
 // borrowed, and by holding them itself once it owns its data.
+//
+// A parcel that was moved from is empty and can be used again.
 class MINIB_API Parcel final {
   public:
     using FreeDataBuffer = void(const std::uint8_t *data);
 
+    // Borrows the data, and calls freeDataBuffer when it's done with it, unless
+    // that's null. Throws std::invalid_argument if size isn't a multiple of 4.
     explicit Parcel(const std::uint8_t *data, std::uint32_t size,
                     const std::uint32_t *offsets, std::uint32_t offsetsSize,
                     FreeDataBuffer *freeDataBuffer);
@@ -59,9 +63,11 @@ class MINIB_API Parcel final {
     std::uint32_t dataAvailable() const;
     std::int32_t error() const;
 
-    // New position must be less or equal to size.
+    // These throw std::invalid_argument, and change nothing, if the new position or
+    // size isn't a multiple of 4, or the position is greater than the size.
     void setDataPosition(std::uint32_t pos);
-    // New size must be less or equal to capacity. Drops the binders past it.
+    // Drops the binders past the new size, or grows the capacity if needed. What is
+    // past the old capacity is zero.
     void setSize(std::uint32_t size);
     void setError(std::int32_t error);
     void clearError();
@@ -75,10 +81,24 @@ class MINIB_API Parcel final {
     void writeUint32(std::uint32_t num);
     void writeInt64(std::int64_t num);
     void writeUint64(std::uint64_t num);
+    // Throws std::invalid_argument, and writes nothing, if binder is null.
     void writeBinder(std::shared_ptr<Binder> binder);
     std::uint8_t *writeInplace(std::uint32_t size);
 
-    template <std::integral T> void writeIntegral(T num);
+    // The same as the method above for a type of that size.
+    template <std::integral T> void writeIntegral(T num) {
+        static_assert(sizeof(T) <= sizeof(std::uint64_t));
+        if constexpr (std::same_as<T, bool>)
+            writeBoolean(num);
+        else if constexpr (sizeof(T) == sizeof(std::uint8_t))
+            writeUint8(static_cast<std::uint8_t>(num));
+        else if constexpr (sizeof(T) == sizeof(std::uint16_t))
+            writeUint16(static_cast<std::uint16_t>(num));
+        else if constexpr (sizeof(T) == sizeof(std::uint32_t))
+            writeUint32(static_cast<std::uint32_t>(num));
+        else
+            writeUint64(static_cast<std::uint64_t>(num));
+    }
 
     // Same as writeRange of the characters.
     void writeString(std::string_view str);
@@ -115,6 +135,7 @@ class MINIB_API Parcel final {
     // A literal would be written with its NUL, use writeString.
     template <std::size_t N> void writeRange(const char (&)[N]) = delete;
 
+    // A read that fails returns nothing and doesn't change the position.
     std::optional<bool> readBoolean();
     std::optional<std::int8_t> readInt8();
     std::optional<std::uint8_t> readUint8();
@@ -125,9 +146,25 @@ class MINIB_API Parcel final {
     std::optional<std::int64_t> readInt64();
     std::optional<std::uint64_t> readUint64();
     std::shared_ptr<Binder> readBinder();
+    // Fails for a size of 0.
     const std::uint8_t *readInplace(std::uint32_t size);
 
-    template <std::integral T> std::optional<T> readIntegral();
+    template <std::integral T> std::optional<T> readIntegral() {
+        static_assert(sizeof(T) <= sizeof(std::uint64_t));
+        auto cast = [](auto num) {
+            return num ? std::optional(static_cast<T>(*num)) : std::nullopt;
+        };
+        if constexpr (std::same_as<T, bool>)
+            return readBoolean();
+        else if constexpr (sizeof(T) == sizeof(std::uint8_t))
+            return cast(readUint8());
+        else if constexpr (sizeof(T) == sizeof(std::uint16_t))
+            return cast(readUint16());
+        else if constexpr (sizeof(T) == sizeof(std::uint32_t))
+            return cast(readUint32());
+        else
+            return cast(readUint64());
+    }
 
     std::optional<std::string> readString();
 

@@ -255,42 +255,6 @@ void Parcel::writeString(std::string_view str) {
     writeRange(str);
 }
 
-template <> void Parcel::writeIntegral(bool val) {
-    writeBoolean(val);
-}
-
-template <> void Parcel::writeIntegral(std::int8_t num) {
-    writeInt8(num);
-}
-
-template <> void Parcel::writeIntegral(std::uint8_t num) {
-    writeUint8(num);
-}
-
-template <> void Parcel::writeIntegral(std::int16_t num) {
-    writeInt16(num);
-}
-
-template <> void Parcel::writeIntegral(std::uint16_t num) {
-    writeUint16(num);
-}
-
-template <> void Parcel::writeIntegral(std::int32_t num) {
-    writeInt32(num);
-}
-
-template <> void Parcel::writeIntegral(std::uint32_t num) {
-    writeUint32(num);
-}
-
-template <> void Parcel::writeIntegral(std::int64_t num) {
-    writeInt64(num);
-}
-
-template <> void Parcel::writeIntegral(std::uint64_t num) {
-    writeUint64(num);
-}
-
 const std::uint8_t *Parcel::readInplace(std::uint32_t size) {
     if (!size || dataAvailable() < size)
         return nullptr;
@@ -366,42 +330,6 @@ std::shared_ptr<Binder> Parcel::readBinder() {
 
 std::optional<std::string> Parcel::readString() {
     return readRange<std::string>();
-}
-
-template <> std::optional<bool> Parcel::readIntegral() {
-    return readBoolean();
-}
-
-template <> std::optional<int8_t> Parcel::readIntegral() {
-    return readInt8();
-}
-
-template <> std::optional<uint8_t> Parcel::readIntegral() {
-    return readUint8();
-}
-
-template <> std::optional<int16_t> Parcel::readIntegral() {
-    return readInt16();
-}
-
-template <> std::optional<uint16_t> Parcel::readIntegral() {
-    return readUint16();
-}
-
-template <> std::optional<int32_t> Parcel::readIntegral() {
-    return readInt32();
-}
-
-template <> std::optional<uint32_t> Parcel::readIntegral() {
-    return readUint32();
-}
-
-template <> std::optional<int64_t> Parcel::readIntegral() {
-    return readInt64();
-}
-
-template <> std::optional<uint64_t> Parcel::readIntegral() {
-    return readUint64();
 }
 
 template <> void Parcel::writeParcelable(const Parcel &parcel) {
