@@ -303,6 +303,82 @@ TEST_F(ParcelBinder, NestedParcelRoundTrips) {
     }
 }
 
+TEST_F(ParcelBinder, NestedParcelBetweenBindersStaysInOrder) {
+    std::vector<std::shared_ptr<Binder>> binders;
+    for (int i = 0; i < 4; i++)
+        binders.push_back(newBinder());
+    Parcel inner;
+    inner.writeBinder(binders[1]);
+    inner.writeBinder(binders[2]);
+
+    for (bool borrowed : { false, true }) {
+        Parcel outer;
+        outer.writeBinder(binders[0]);
+        // The size and the error, and then the two binders.
+        ASSERT_NE(outer.writeInplace(8 + 32), nullptr);
+        outer.writeBinder(binders[3]);
+        outer.setDataPosition(16);
+        outer.writeParcelable(borrowed ? borrow(inner) : inner);
+        EXPECT_EQ(offsetsOf(outer), (std::vector<std::uint32_t>{ 0, 24, 40, 56 }));
+
+        // The binders that it holds must be in the same order.
+        auto uses = binders[1].use_count();
+        outer.setDataPosition(24);
+        outer.writeInt32(1);
+        EXPECT_EQ(binders[1].use_count(), uses - 1);
+        EXPECT_EQ(offsetsOf(outer), (std::vector<std::uint32_t>{ 0, 40, 56 }));
+        for (int i : { 0, 2, 3 }) {
+            outer.setDataPosition(i == 0 ? 0 : 8 + i * 16);
+            EXPECT_EQ(outer.readBinder(), binders[i]);
+        }
+    }
+}
+
+TEST_F(ParcelBinder, EmptyNestedParcelRoundTrips) {
+    Parcel empty;
+    empty.setError(-EPERM);
+
+    // As the last thing in the outer one, aligned and not.
+    for (int words = 0; words < 4; words++) {
+        Parcel outer;
+        for (int i = 0; i < words; i++)
+            outer.writeInt32(i);
+        outer.writeParcelable(empty);
+        EXPECT_EQ(outer.offsetsSize(), 0u);
+        EXPECT_EQ(outer.error(), 0);
+
+        outer.setDataPosition(words * 4);
+        auto result = outer.readParcelable<Parcel>();
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->size(), 0u);
+        EXPECT_EQ(result->offsetsSize(), 0u);
+        EXPECT_EQ(result->error(), -EPERM);
+        EXPECT_EQ(outer.dataAvailable(), 0u);
+    }
+}
+
+TEST_F(ParcelBinder, EmptyNestedParcelDropsOnlyWhatItTouches) {
+    Parcel outer;
+    auto first = writeNew(outer);
+    auto second = writeNew(outer);
+    auto third = writeNew(outer);
+    outer.setDataPosition(16);
+    outer.writeParcelable(Parcel());
+    EXPECT_EQ(outer.dataPosition(), 24u);
+    EXPECT_EQ(outer.size(), 48u);
+    EXPECT_FALSE(first.expired());
+    EXPECT_TRUE(second.expired());
+    EXPECT_FALSE(third.expired());
+    EXPECT_EQ(offsetsOf(outer), (std::vector<std::uint32_t>{ 0, 32 }));
+
+    outer.setDataPosition(16);
+    auto result = outer.readParcelable<Parcel>();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->size(), 0u);
+    outer.setDataPosition(32);
+    EXPECT_EQ(outer.readBinder(), third.lock());
+}
+
 TEST_F(ParcelBinder, NestedParcelKeepsTheBinderAlive) {
     std::optional<Parcel> result;
     std::weak_ptr<Binder> weak;
