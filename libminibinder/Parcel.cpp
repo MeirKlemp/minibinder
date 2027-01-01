@@ -101,26 +101,40 @@ std::vector<std::shared_ptr<Binder>> Parcel::resolveBinders() const {
     return binders;
 }
 
+void Parcel::insertBinders(std::uint32_t start,
+                           std::span<const std::uint32_t> offsets,
+                           std::span<const std::shared_ptr<Binder>> binders) {
+    // Almost always an append, which doesn't need a search.
+    auto at = mOffsets.empty() || mOffsets.back() < start
+                  ? mOffsets.end()
+                  : std::ranges::lower_bound(mOffsets, start);
+    auto index = at - mOffsets.begin();
+
+    auto inserted = mOffsets.insert(at, offsets.begin(), offsets.end());
+    for (std::uint32_t &offset : std::span(inserted, offsets.size()))
+        offset += start;
+    mBinders.insert(mBinders.begin() + index, binders.begin(), binders.end());
+}
+
 void Parcel::dropBindersBetween(std::uint32_t start, std::uint32_t end) {
-    auto isInside = [start, end](std::uint32_t offset) {
-        return offset < end && offset + sizeof(minib_object_ref) > start;
-    };
     if (start >= end)
         return;
-    if (std::ranges::none_of(offsetsSpan(), isInside))
+
+    // The binders don't overlap, so their ends are sorted as well.
+    auto refEnd = [](std::uint32_t offset) {
+        return std::uint64_t{ offset } + sizeof(minib_object_ref);
+    };
+    auto offsets = offsetsSpan();
+    auto first = std::ranges::upper_bound(offsets, start, {}, refEnd);
+    auto last = std::ranges::lower_bound(first, offsets.end(), end);
+    if (first == last)
         return;
 
+    auto from = first - offsets.begin();
+    auto to = last - offsets.begin();
     makeOwned();
-    std::size_t kept = 0;
-    for (std::size_t i = 0; i < mOffsets.size(); i++) {
-        if (isInside(mOffsets[i]))
-            continue;
-        mOffsets[kept] = mOffsets[i];
-        mBinders[kept] = std::move(mBinders[i]);
-        kept++;
-    }
-    mOffsets.resize(kept);
-    mBinders.resize(kept);
+    mOffsets.erase(mOffsets.begin() + from, mOffsets.begin() + to);
+    mBinders.erase(mBinders.begin() + from, mBinders.begin() + to);
 }
 
 void Parcel::releaseBorrowed() {
@@ -166,10 +180,10 @@ void Parcel::setDataPosition(std::uint32_t pos) {
 }
 
 void Parcel::setSize(std::uint32_t size) {
-    if (size > capacity())
-        throw std::invalid_argument("setSize: size greater than capacity");
     if (size % ALIGNMENT != 0)
         throw std::invalid_argument("setSize: size is not aligned");
+    if (size > capacity())
+        ensureCapacity(size);
     dropBindersBetween(size, mSize);
     mSize = size;
     mDataPos = std::min(mSize, mDataPos);
@@ -184,6 +198,9 @@ void Parcel::clearError() {
 }
 
 std::uint8_t *Parcel::writeInplace(std::uint32_t size) {
+    if (size == 0)
+        return nullptr;
+
     std::uint32_t start = mDataPos;
     if (start > MAX_SIZE - size)
         throw std::length_error("Parcel size is too big");
@@ -247,8 +264,8 @@ void Parcel::writeBinder(std::shared_ptr<Binder> binder) {
     std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
     writeInplace(offset - mDataPos);
     writeRaw(minib_object_ref{ ref.ref, ref.type, 0 });
-    mOffsets.push_back(offset);
-    mBinders.push_back(std::move(binder));
+    const std::uint32_t atStart = 0;
+    insertBinders(offset, { &atStart, 1 }, { &binder, 1 });
 }
 
 void Parcel::writeString(std::string_view str) {
@@ -313,8 +330,7 @@ std::optional<std::uint64_t> Parcel::readUint64() {
 
 std::shared_ptr<Binder> Parcel::readBinder() {
     std::uint32_t offset = alignUp(mDataPos, MINIB_OBJECT_REF_ALIGNMENT);
-    if (offset > mSize ||
-        std::ranges::find(offsetsSpan(), offset) == offsetsSpan().end())
+    if (offset > mSize || !std::ranges::binary_search(offsetsSpan(), offset))
         return nullptr;
 
     std::uint32_t saved = mDataPos;
@@ -347,10 +363,10 @@ template <> void Parcel::writeParcelable(const Parcel &parcel) {
     std::ranges::copy(parcel.dataSpan(), writeInplace(parcel.size()));
 
     // The driver only knows the offsets of the outermost parcel.
-    for (std::uint32_t offset : parcel.offsetsSpan())
-        mOffsets.push_back(start + offset);
-    auto binders = parcel.isBorrowed() ? parcel.resolveBinders() : parcel.mBinders;
-    mBinders.insert(mBinders.end(), binders.begin(), binders.end());
+    if (parcel.isBorrowed())
+        insertBinders(start, parcel.offsetsSpan(), parcel.resolveBinders());
+    else
+        insertBinders(start, parcel.offsetsSpan(), parcel.mBinders);
 }
 
 template <> std::optional<Parcel> Parcel::readParcelable() {

@@ -104,11 +104,15 @@ class MINIB_API Parcel final {
     void writeString(std::string_view str);
 
     // Write the number of elements and then the elements: integers and booleans are
-    // packed, anything else is written one after the other. An element is an
-    // integer, a boolean, a binder, a parcelable or a range of these.
+    // packed, anything else is written one after the other.
     template <std::ranges::sized_range R> void writeRange(const R &r) {
         using V = std::ranges::range_value_t<R>;
         std::size_t count = std::ranges::size(r);
+
+        if (!count) {
+            writeUint32(count);
+            return;
+        }
 
         if constexpr (std::integral<V>) {
             if (count > MAX_SIZE / sizeof(V))
@@ -215,6 +219,10 @@ class MINIB_API Parcel final {
     void swap(Parcel &other) noexcept;
 
     std::vector<std::shared_ptr<Binder>> resolveBinders() const;
+    // Adds binders at these offsets from start. The offsets must be sorted, and no
+    // other binder may be between them.
+    void insertBinders(std::uint32_t start, std::span<const std::uint32_t> offsets,
+                       std::span<const std::shared_ptr<Binder>> binders);
     // Drop binders between [start, end).
     void dropBindersBetween(std::uint32_t start, std::uint32_t end);
 
@@ -284,6 +292,7 @@ class MINIB_API Parcel final {
     template <class T> std::optional<T> readRaw();
 
     std::vector<uint8_t> mData;
+    // Sorted. mBinders[i] is the binder at mOffsets[i].
     std::vector<uint32_t> mOffsets;
     std::vector<std::shared_ptr<Binder>> mBinders;
     Borrowed mBorrowed;

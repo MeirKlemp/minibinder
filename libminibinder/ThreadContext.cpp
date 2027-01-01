@@ -188,7 +188,13 @@ std::unique_ptr<Parcel> ThreadContext::waitForResponse(bool onlyConfirm) {
             if (!src)
                 throw std::runtime_error("MBR_REPLY command payload is null");
             std::memcpy(&td, src, sizeof(td));
-            return createIpcParcel(td);
+
+            try {
+                return createIpcParcel(td);
+            } catch (const std::invalid_argument &) {
+                error = -EINVAL;
+            }
+            break;
         }
         case MBR_DEAD_REPLY:
         case MBR_FAILED_REPLY: {
@@ -277,15 +283,19 @@ void ThreadContext::executeCommand(std::uint32_t cmd) {
         s.callingPid = td.sender_pid;
         s.callingUid = td.sender_euid;
 
-        auto data = createIpcParcel(td);
         std::unique_ptr<Parcel> reply;
         try {
+            auto data = createIpcParcel(td);
             reply = binder->transact(td.code, std::move(data), td.flags);
+        } catch (const std::invalid_argument &) {
+            reply = std::make_unique<Parcel>();
+            reply->setError(-EINVAL);
         } catch (...) {
             // We don't want to crash the service if a transact throws.
             reply = std::make_unique<Parcel>();
             reply->setError(-EIO);
         }
+
         std::int32_t error = replyTransaction(std::move(reply));
 
         s.callingPid = origCallingPid;
